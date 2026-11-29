@@ -87,6 +87,11 @@ export const NAV_GROUPS: NavGroup[] = [
         label: "interview",
         summary: "One model interviews another, question by question.",
       },
+      {
+        href: "/agents/conversation",
+        label: "conversation",
+        summary: "Models just talk to each other, no goal or winner.",
+      },
     ],
   },
   {

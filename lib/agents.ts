@@ -16,13 +16,16 @@ export interface Turn {
   text: string;
 }
 
-export type AgentModeId = "debate" | "brainstorm" | "interview";
+export type AgentModeId =
+  "debate" | "brainstorm" | "interview" | "conversation";
 
 export interface AgentMode {
   id: AgentModeId;
   roles: readonly string[];
   minAgents: number;
   maxAgents: number;
+  /** Transcript cards name speakers as "Agent N", without their role. */
+  hideRoleLabels?: boolean;
   /** Extra output rule for every turn, when the view needs a shape. */
   format?: string;
   placeholder: string;
@@ -61,6 +64,17 @@ export const AGENT_MODES: Record<AgentModeId, AgentMode> = {
     minAgents: 2,
     maxAgents: 2,
     placeholder: "Subject of the interview, e.g. Running Postgres at scale.",
+  },
+  conversation: {
+    id: "conversation",
+    roles: [
+      "Friend. Chat casually, react to what was just said and keep the talk going.",
+      "Friend. Chat casually, react to what was just said and keep the talk going.",
+    ],
+    minAgents: 2,
+    maxAgents: 4,
+    hideRoleLabels: true,
+    placeholder: "What should they talk about? e.g. Their favourite movies.",
   },
 };
 

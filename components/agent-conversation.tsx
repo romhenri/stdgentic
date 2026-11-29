@@ -272,7 +272,11 @@ function Conversation({ mode }: { mode: AgentMode }) {
       ) : mode.id === "interview" ? (
         <InterviewLog turns={turns} people={people} />
       ) : (
-        <Transcript turns={turns} people={people} />
+        <Transcript
+          turns={turns}
+          people={people}
+          hideRoles={mode.hideRoleLabels}
+        />
       )}
       {verdictRaw !== null && (
         <VerdictPanel
@@ -292,14 +296,20 @@ interface ViewProps {
   people: Participant[];
 }
 
-function Transcript({ turns, people }: ViewProps) {
+function Transcript({
+  turns,
+  people,
+  hideRoles,
+}: ViewProps & { hideRoles?: boolean }) {
   return (
     <ul className="space-y-3">
       {turns.map((turn, i) => (
         <li key={i} className="rounded-xl border p-3">
           <div className="text-muted-foreground mb-1 flex gap-2 text-xs">
             <span className="text-foreground font-medium">
-              {speakerLabel(people, turn.speaker)}
+              {hideRoles
+                ? `Agent ${turn.speaker + 1}`
+                : speakerLabel(people, turn.speaker)}
             </span>
             <span className="truncate font-mono">
               {people[turn.speaker]?.modelId}
