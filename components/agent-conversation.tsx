@@ -58,6 +58,8 @@ function Conversation({ mode }: { mode: AgentMode }) {
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const controller = useRef<AbortController | null>(null);
+  /** Finished turns only, so "+1 round" never builds on a half-streamed one. */
+  const spoken = useRef<Turn[]>([]);
 
   // Leaving the page must not leave a conversation billing against the key.
   useEffect(() => () => controller.current?.abort(), []);
@@ -71,19 +73,25 @@ function Conversation({ mode }: { mode: AgentMode }) {
     );
   }
 
-  async function run() {
+  /** Starts fresh, or with `more` set, adds that many rounds to the last talk. */
+  async function run(more?: number) {
     if (!canRun || !apiKey) return;
     controller.current?.abort();
     const abort = new AbortController();
     controller.current = abort;
-    setTurns([]);
+    const transcript: Turn[] = more ? [...spoken.current] : [];
+    spoken.current = transcript;
+    setTurns(transcript);
     setVerdictRaw(null);
     setError(null);
     setRunning(true);
 
-    const transcript: Turn[] = [];
     try {
-      for (const speaker of turnOrder(people.length, rounds)) {
+      for (const speaker of turnOrder(
+        people.length,
+        more ?? rounds,
+        transcript.length,
+      )) {
         const turn: Turn = { speaker, text: "" };
         setTurns([...transcript, turn]);
         await streamChatCompletion({
@@ -135,7 +143,7 @@ function Conversation({ mode }: { mode: AgentMode }) {
           required
           value={topic}
           onChange={setTopic}
-          onSubmit={run}
+          onSubmit={() => run()}
           rows={3}
           placeholder={mode.placeholder}
         />
@@ -249,9 +257,19 @@ function Conversation({ mode }: { mode: AgentMode }) {
         />
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
-          <Button onClick={run} disabled={!canRun || running}>
+          <Button onClick={() => run()} disabled={!canRun || running}>
             <Play /> Start
           </Button>
+          {!running && turns.length > 0 && (
+            <Button
+              variant="outline"
+              onClick={() => run(1)}
+              disabled={!canRun}
+              title="Keep the same conversation going for one more round"
+            >
+              <Plus /> 1 round
+            </Button>
+          )}
           {running && (
             <Button
               variant="outline"

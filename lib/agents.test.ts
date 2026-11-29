@@ -16,6 +16,10 @@ describe("turnOrder", () => {
   it("lets everyone speak once per round, in order", () => {
     expect(turnOrder(2, 2)).toEqual([0, 1, 0, 1]);
   });
+
+  it("continues after the turns already spoken, even mid-round", () => {
+    expect(turnOrder(3, 1, 4)).toEqual([1, 2, 0]);
+  });
 });
 
 describe("buildTurnMessages", () => {

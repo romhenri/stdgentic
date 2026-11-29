@@ -78,17 +78,29 @@ export const AGENT_MODES: Record<AgentModeId, AgentMode> = {
   },
 };
 
-/** Round-robin speaker indices: every participant speaks once per round. */
-export function turnOrder(participants: number, rounds: number): number[] {
+/**
+ * Round-robin speaker indices: every participant speaks once per round.
+ * `spoken` turns already happened, so a continued talk picks up where the
+ * last one stopped, even mid-round.
+ */
+export function turnOrder(
+  participants: number,
+  rounds: number,
+  spoken = 0,
+): number[] {
   return Array.from(
     { length: participants * rounds },
-    (_, i) => i % participants,
+    (_, i) => (i + spoken) % participants,
   );
 }
 
 /** Roles may repeat, so the number keeps speakers apart in the transcript. */
 export function speakerLabel(participants: Participant[], index: number) {
-  const role = participants[index].role.trim().split(/[.:]/)[0].slice(0, 30);
+  // An agent removed after it spoke has no role left to show.
+  const role = (participants[index]?.role ?? "")
+    .trim()
+    .split(/[.:]/)[0]
+    .slice(0, 30);
   return `Agent ${index + 1}${role ? ` (${role})` : ""}`;
 }
 
