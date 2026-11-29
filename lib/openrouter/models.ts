@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { STORAGE_KEYS, readJson, writeJson } from "../storage";
-import { fetchModels } from "./client";
+import { fetchBridgeModels, fetchModels } from "./client";
 import { FALLBACK_MODELS } from "./fallback-models";
 import type { OpenRouterModel } from "./types";
 
@@ -27,10 +27,22 @@ function isFresh(cache: CachedCatalog | null): cache is CachedCatalog {
 }
 
 /**
- * The catalog, from memory, then localStorage (24h TTL), then the network.
- * Never read at build time: prices and model ids go stale in a bundle.
+ * The catalog: live Claude Code bridge models first, then OpenRouter's from
+ * memory, localStorage (24h TTL), or the network. Never read at build time:
+ * prices and model ids go stale in a bundle.
  */
 export async function loadModels(force = false): Promise<OpenRouterModel[]> {
+  // The bridge list is never cached: it comes and goes with `pnpm claude-bridge`.
+  const [bridge, catalog] = await Promise.all([
+    fetchBridgeModels(),
+    loadOpenRouterModels(force),
+  ]);
+  return [...bridge, ...catalog];
+}
+
+async function loadOpenRouterModels(
+  force: boolean,
+): Promise<OpenRouterModel[]> {
   if (!force) {
     if (isFresh(memoryCache)) return memoryCache.models;
     const stored = readJson<CachedCatalog | null>(STORAGE_KEYS.models, null);
@@ -101,7 +113,9 @@ export function useModelCatalog(): ModelCatalog {
         setModels(next);
         setError(null);
       })
-      .catch((cause: unknown) => {
+      .catch(async (cause: unknown) => {
+        // The bridge list does not depend on OpenRouter, so keep it.
+        const bridge = await fetchBridgeModels();
         if (!live) return;
         const reason =
           cause instanceof Error
@@ -110,7 +124,7 @@ export function useModelCatalog(): ModelCatalog {
         const fallback = fallbackCatalog(
           readJson<CachedCatalog | null>(STORAGE_KEYS.models, null),
         );
-        setModels(fallback.models);
+        setModels([...bridge, ...fallback.models]);
         setError(
           `${reason}. Showing ${
             fallback.source === "cache"

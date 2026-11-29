@@ -8,8 +8,17 @@ import {
   type TokenUsage,
 } from "./types";
 
-/** The only host this app ever talks to. */
+/** The OpenRouter API host. */
 export const OPENROUTER_BASE = "https://openrouter.ai/api/v1";
+
+/**
+ * The local bridge (`pnpm claude-bridge`) that answers `claude-code/*` models
+ * with the Claude Code CLI. It speaks OpenRouter's wire format. The port and
+ * the `claude-code/` prefix must match scripts/claude-bridge.mjs.
+ */
+export const BRIDGE_BASE = "http://127.0.0.1:4141";
+
+const isBridgeModel = (model: string) => model.startsWith("claude-code/");
 
 let costListener: ((usd: number) => void) | null = null;
 
@@ -124,6 +133,23 @@ export async function fetchModels(
   return (body.data ?? []) as OpenRouterModel[];
 }
 
+/**
+ * The bridge's models, or none when it is not running: it is optional, so a
+ * failure here must never break the catalog.
+ */
+export async function fetchBridgeModels(
+  signal?: AbortSignal,
+): Promise<OpenRouterModel[]> {
+  try {
+    const response = await fetch(`${BRIDGE_BASE}/models`, { signal });
+    if (!response.ok) return [];
+    const body = await response.json();
+    return (body.data ?? []) as OpenRouterModel[];
+  } catch {
+    return [];
+  }
+}
+
 export interface StreamChatOptions {
   apiKey: string;
   model: string;
@@ -160,20 +186,25 @@ export async function streamChatCompletion({
 }: StreamChatOptions): Promise<void> {
   let response: Response;
   try {
-    response = await fetch(`${OPENROUTER_BASE}/chat/completions`, {
-      method: "POST",
-      headers: headers(apiKey),
-      signal,
-      body: JSON.stringify({
-        model,
-        messages,
-        stream: true,
-        stream_options: { include_usage: true },
-        ...(temperature === undefined ? {} : { temperature }),
-        ...(maxTokens === undefined ? {} : { max_tokens: maxTokens }),
-        ...(plugins ? { plugins } : {}),
-      }),
-    });
+    // The OpenRouter key never goes to the bridge, which has no use for it.
+    const bridge = isBridgeModel(model);
+    response = await fetch(
+      `${bridge ? BRIDGE_BASE : OPENROUTER_BASE}/chat/completions`,
+      {
+        method: "POST",
+        headers: headers(bridge ? undefined : apiKey),
+        signal,
+        body: JSON.stringify({
+          model,
+          messages,
+          stream: true,
+          stream_options: { include_usage: true },
+          ...(temperature === undefined ? {} : { temperature }),
+          ...(maxTokens === undefined ? {} : { max_tokens: maxTokens }),
+          ...(plugins ? { plugins } : {}),
+        }),
+      },
+    );
   } catch (error) {
     throw toNetworkError(error);
   }

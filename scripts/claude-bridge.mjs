@@ -8,7 +8,8 @@ import { tmpdir } from "node:os";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 
-const PORT = Number(process.env.CLAUDE_BRIDGE_PORT ?? 4141);
+// Fixed: the app hard-codes it as BRIDGE_BASE in lib/openrouter/client.ts.
+const PORT = 4141;
 // The NotFrontier gateway (`nf_` keys) sends no CORS headers, so the browser
 // reaches it through /gateway/* here.
 const GATEWAY =

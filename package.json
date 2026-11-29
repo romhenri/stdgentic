@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "claude-bridge": "node scripts/claude-bridge.mjs",
     "build": "next build",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
