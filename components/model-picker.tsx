@@ -36,6 +36,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { isFreeModel, pricePerMillion } from "@/lib/cost";
 import { resolveCuratedIds } from "@/lib/curated-models";
+import { isBridgeModel } from "@/lib/openrouter/client";
 import { providerOf, useModelCatalog } from "@/lib/openrouter/models";
 import type { OpenRouterModel } from "@/lib/openrouter/types";
 import { cn } from "@/lib/utils";
@@ -74,6 +75,7 @@ function formatContext(model: OpenRouterModel): string {
 }
 
 function formatPrice(model: OpenRouterModel): string {
+  if (isBridgeModel(model.id)) return "Claude Code subscription, no token cost";
   const prompt = pricePerMillion(model.pricing?.prompt);
   const completion = pricePerMillion(model.pricing?.completion);
   if (prompt === null || completion === null) return "price varies";
@@ -127,7 +129,7 @@ export function ModelPicker(props: ModelPickerProps) {
     [models],
   );
 
-  const { visible, matchCount } = useMemo(() => {
+  const { groups, matchCount } = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const matches = models.filter((model) => {
       if (provider !== ALL_PROVIDERS && providerOf(model.id) !== provider) {
@@ -148,7 +150,21 @@ export function ModelPicker(props: ModelPickerProps) {
       const byStar = Number(starred.has(b.id)) - Number(starred.has(a.id));
       return byStar !== 0 ? byStar : a.name.localeCompare(b.name);
     });
-    return { visible: sorted.slice(0, MAX_VISIBLE), matchCount: sorted.length };
+    const shown = sorted.slice(0, MAX_VISIBLE);
+    return {
+      // The local subscription models lead the list, in their own group.
+      groups: [
+        {
+          heading: "Claude Code · subscription",
+          models: shown.filter((m) => isBridgeModel(m.id)),
+        },
+        {
+          heading: undefined,
+          models: shown.filter((m) => !isBridgeModel(m.id)),
+        },
+      ].filter((group) => group.models.length > 0),
+      matchCount: sorted.length,
+    };
   }, [models, query, provider, freeOnly, curatedOnly, curatedIds, favorites]);
 
   function isSelected(modelId: string) {
@@ -292,61 +308,66 @@ export function ModelPicker(props: ModelPickerProps) {
                       ? "No free models match that search."
                       : "No models match that search."}
                   </CommandEmpty>
-                  <CommandGroup>
-                    {visible.map((model) => {
-                      const starred = favorites.includes(model.id);
-                      const chosen = isSelected(model.id);
-                      return (
-                        <CommandItem
-                          key={model.id}
-                          value={model.id}
-                          onSelect={() => pick(model.id)}
-                          disabled={atMax && !chosen}
-                          className="items-start gap-2"
-                        >
-                          <Check
-                            className={cn(
-                              "mt-0.5 size-4 shrink-0",
-                              chosen ? "opacity-100" : "opacity-0",
-                            )}
-                          />
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate text-sm">
-                              {model.name}
-                            </span>
-                            <span className="text-muted-foreground block truncate font-mono text-xs">
-                              {model.id}
-                            </span>
-                            <span className="text-muted-foreground block truncate text-xs">
-                              {formatContext(model)} · {formatPrice(model)}
-                            </span>
-                          </span>
-                          <button
-                            type="button"
-                            aria-label={
-                              starred
-                                ? `Unstar ${model.name}`
-                                : `Star ${model.name}`
-                            }
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              toggleFavorite(model.id);
-                            }}
-                            className="hover:bg-muted mt-0.5 shrink-0 rounded p-1"
+                  {groups.map((group) => (
+                    <CommandGroup
+                      key={group.heading ?? "openrouter"}
+                      heading={group.heading}
+                    >
+                      {group.models.map((model) => {
+                        const starred = favorites.includes(model.id);
+                        const chosen = isSelected(model.id);
+                        return (
+                          <CommandItem
+                            key={model.id}
+                            value={model.id}
+                            onSelect={() => pick(model.id)}
+                            disabled={atMax && !chosen}
+                            className="items-start gap-2"
                           >
-                            <Star
+                            <Check
                               className={cn(
-                                "size-3.5",
-                                starred
-                                  ? "fill-amber-400 text-amber-400"
-                                  : "text-muted-foreground",
+                                "mt-0.5 size-4 shrink-0",
+                                chosen ? "opacity-100" : "opacity-0",
                               )}
                             />
-                          </button>
-                        </CommandItem>
-                      );
-                    })}
-                  </CommandGroup>
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate text-sm">
+                                {model.name}
+                              </span>
+                              <span className="text-muted-foreground block truncate font-mono text-xs">
+                                {model.id}
+                              </span>
+                              <span className="text-muted-foreground block truncate text-xs">
+                                {formatContext(model)} · {formatPrice(model)}
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              aria-label={
+                                starred
+                                  ? `Unstar ${model.name}`
+                                  : `Star ${model.name}`
+                              }
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                toggleFavorite(model.id);
+                              }}
+                              className="hover:bg-muted mt-0.5 shrink-0 rounded p-1"
+                            >
+                              <Star
+                                className={cn(
+                                  "size-3.5",
+                                  starred
+                                    ? "fill-amber-400 text-amber-400"
+                                    : "text-muted-foreground",
+                                )}
+                              />
+                            </button>
+                          </CommandItem>
+                        );
+                      })}
+                    </CommandGroup>
+                  ))}
                 </>
               )}
             </CommandList>

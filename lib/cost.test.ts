@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  estimateCost,
-  formatUsd,
-  isFreeModel,
-  pricePerMillion,
-} from "./cost";
+import { estimateCost, formatUsd, isFreeModel, pricePerMillion } from "./cost";
 import type { OpenRouterModel } from "./openrouter/types";
 
 function model(prompt: string, completion: string): OpenRouterModel {
@@ -111,5 +106,22 @@ describe("isFreeModel", () => {
     expect(
       isFreeModel(noPricing as unknown as Parameters<typeof isFreeModel>[0]),
     ).toBe(false);
+  });
+});
+
+describe("Claude Code bridge models", () => {
+  const bridge: OpenRouterModel = {
+    ...model("0", "0"),
+    id: "claude-code/sonnet",
+  };
+
+  it("are not free: they draw on the Claude Code subscription", () => {
+    expect(isFreeModel(bridge)).toBe(false);
+  });
+
+  it("have no per-token cost to estimate", () => {
+    expect(
+      estimateCost(bridge, { prompt_tokens: 10, completion_tokens: 5 }),
+    ).toBeNull();
   });
 });

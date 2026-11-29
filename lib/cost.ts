@@ -1,3 +1,4 @@
+import { isBridgeModel } from "./openrouter/client";
 import type { OpenRouterModel, TokenUsage } from "./openrouter/types";
 
 /**
@@ -14,13 +15,14 @@ export function pricePerMillion(price: string | undefined): number | null {
 
 /**
  * Estimated USD for one completion. Null whenever we cannot be honest about
- * the number: unknown model, no reported usage, or variable pricing.
+ * the number: unknown model, no reported usage, variable pricing, or a
+ * Claude Code model, which is covered by the subscription.
  */
 export function estimateCost(
   model: OpenRouterModel | undefined,
   usage: TokenUsage | undefined,
 ): number | null {
-  if (!model || !usage) return null;
+  if (!model || !usage || isBridgeModel(model.id)) return null;
   const prompt = pricePerMillion(model.pricing?.prompt);
   const completion = pricePerMillion(model.pricing?.completion);
   if (prompt === null || completion === null) return null;
@@ -34,9 +36,11 @@ export function estimateCost(
  * True only when the catalog promises both sides cost nothing. Variable
  * pricing ("-1") and a missing price are not promises of free, so they are
  * excluded: a "free only" filter must never surface a model that bills.
+ * Claude Code models list a zero price but draw on the subscription.
  */
 export function isFreeModel(model: OpenRouterModel): boolean {
   return (
+    !isBridgeModel(model.id) &&
     pricePerMillion(model.pricing?.prompt) === 0 &&
     pricePerMillion(model.pricing?.completion) === 0
   );

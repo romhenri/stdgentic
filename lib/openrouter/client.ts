@@ -18,7 +18,9 @@ export const OPENROUTER_BASE = "https://openrouter.ai/api/v1";
  */
 export const BRIDGE_BASE = "http://127.0.0.1:4141";
 
-const isBridgeModel = (model: string) => model.startsWith("claude-code/");
+/** Claude Code models run on the user's subscription, not per-token billing. */
+export const isBridgeModel = (modelId: string) =>
+  modelId.startsWith("claude-code/");
 
 let costListener: ((usd: number) => void) | null = null;
 
