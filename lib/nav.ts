@@ -66,6 +66,12 @@ export const NAV_GROUPS: NavGroup[] = [
         label: "resume",
         summary: "2 to 6 models score the same resume out of 100.",
       },
+      {
+        href: "/edital",
+        label: "edital",
+        summary:
+          "Models grade a proposal against an edital's criteria, ranked and pooled.",
+      },
     ],
   },
   {
