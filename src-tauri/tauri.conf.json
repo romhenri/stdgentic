@@ -28,10 +28,12 @@
   },
   "bundle": {
     "active": true,
+    "resources": { "../scripts/claude-bridge.mjs": "claude-bridge.mjs" },
     "targets": [
       "app",
       "dmg"
     ],
+    "macOS": { "signingIdentity": "-" },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

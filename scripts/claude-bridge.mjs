@@ -1,7 +1,7 @@
 // Local-only bridge: serves an OpenRouter-shaped /models and streaming
 // /chat/completions on 127.0.0.1, answered by the local `claude` CLI so runs
 // spend the Claude Code plan instead of OpenRouter credits.
-// Run with `pnpm claude-bridge` next to `pnpm dev` (or the desktop app).
+// Run with `pnpm claude-bridge` next to `pnpm dev` for browser development.
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -10,6 +10,11 @@ import { Readable } from "node:stream";
 
 // Fixed: the app hard-codes it as BRIDGE_BASE in lib/openrouter/client.ts.
 const PORT = 4141;
+// Tauri holds the write end of this pipe for the lifetime of the app.
+if (process.argv.includes("--desktop")) {
+  process.stdin.on("end", () => process.exit(0));
+  process.stdin.resume();
+}
 // The NotFrontier gateway (`nf_` keys) sends no CORS headers, so the browser
 // reaches it through /gateway/* here.
 const GATEWAY =
@@ -20,6 +25,9 @@ const GATEWAY =
 const ORIGINS = new Set([
   "http://localhost:3000",
   "http://127.0.0.1:3000",
+  // Where `next dev` lands when port 3000 is taken.
+  "http://localhost:3001",
+  "http://127.0.0.1:3001",
   "tauri://localhost",
   "http://tauri.localhost",
 ]);
