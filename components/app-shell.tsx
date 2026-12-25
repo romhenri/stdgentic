@@ -56,10 +56,27 @@ function Sidebar({ onPalette }: { onPalette: () => void }) {
 
       <nav className="min-h-0 flex-1 overflow-y-auto pb-3">
         {NAV_GROUPS.map((group) => (
-          <div key={group.title} className="mt-3 first:mt-1">
-            <div className="text-muted-foreground/70 px-3 pb-1 text-[11px] tracking-widest uppercase">
-              {group.title}
-            </div>
+          <div
+            key={group.items[0].href}
+            className={cn("mt-3 first:mt-1", group.divider && "border-t pt-3")}
+          >
+            {group.title && (
+              <div className="text-muted-foreground/70 px-3 pb-1 text-[11px] tracking-widest uppercase">
+                {group.page ? (
+                  <Link
+                    href={group.page.href}
+                    aria-current={
+                      active?.href === group.page.href ? "page" : undefined
+                    }
+                    className="aria-[current=page]:text-foreground"
+                  >
+                    {group.title}
+                  </Link>
+                ) : (
+                  group.title
+                )}
+              </div>
+            )}
             {group.items.map((item) => {
               const isActive = active?.href === item.href;
               const shortcut = shortcutFor(item.href);
@@ -114,7 +131,9 @@ function Sidebar({ onPalette }: { onPalette: () => void }) {
 
 function TopBar() {
   const item = activeItem(usePathname());
-  const group = NAV_GROUPS.find((g) => item && g.items.includes(item));
+  const group = NAV_GROUPS.find(
+    (g) => item && (g.page === item || g.items.includes(item)),
+  );
 
   return (
     <header
@@ -204,11 +223,11 @@ function CommandPalette({
         <CommandList>
           <CommandEmpty>No match.</CommandEmpty>
           {NAV_GROUPS.map((group) => (
-            <CommandGroup key={group.title} heading={group.title}>
+            <CommandGroup key={group.items[0].href} heading={group.title}>
               {group.items.map((item) => (
                 <CommandItem
                   key={item.href}
-                  value={`${group.title} ${item.label}`}
+                  value={`${group.title ?? ""} ${item.label}`.trim()}
                   keywords={[item.summary]}
                   onSelect={() => run(() => router.push(item.href))}
                 >

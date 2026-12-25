@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PROMPTED_SERVICES, getPromptedService } from "./prompted";
+import { PROMPTED_SERVICES, getPromptedService, inLanguage } from "./prompted";
 
 describe("PROMPTED_SERVICES", () => {
   it("has unique, url-safe slugs", () => {
@@ -26,5 +26,19 @@ describe("getPromptedService", () => {
 
   it("returns undefined for an unknown slug", () => {
     expect(getPromptedService("nope")).toBeUndefined();
+  });
+});
+
+describe("inLanguage", () => {
+  it.each(PROMPTED_SERVICES)("sets the language of $slug", (service) => {
+    const prompt = inLanguage(service.systemPrompt, " French ");
+    expect(prompt).toContain("Respond in French (");
+    expect(prompt).not.toContain("the user's language");
+  });
+
+  it("leaves the prompt alone when no language is chosen", () => {
+    const { systemPrompt } = PROMPTED_SERVICES[0];
+    expect(systemPrompt).toContain("Respond in the user's language,");
+    expect(inLanguage(systemPrompt, "  ")).toBe(systemPrompt);
   });
 });

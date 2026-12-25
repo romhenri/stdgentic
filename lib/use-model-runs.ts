@@ -54,9 +54,11 @@ function blankRun(modelId: string): ColumnRun {
  *
  * Token deltas are buffered and flushed once per animation frame, so six
  * simultaneous streams cost one render per frame instead of one per token.
+ *
+ * `initial` is what to show at mount: finished columns reopened from history.
  */
-export function useModelRuns() {
-  const [runs, setRuns] = useState<ColumnRun[]>([]);
+export function useModelRuns(initial: ColumnRun[] = []) {
+  const [runs, setRuns] = useState<ColumnRun[]>(initial);
   const controllers = useRef(new Map<string, AbortController>());
   const pending = useRef(new Map<string, string>());
   const frame = useRef<number | null>(null);

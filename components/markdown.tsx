@@ -3,6 +3,7 @@
 import { useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { CopyButton } from "@/components/copy-button";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -91,34 +92,38 @@ export function MarkdownToggle({
 }
 
 /**
- * Plain text with its own md toggle pinned to the top-right, for result cards
- * that have no header row to put the button in.
+ * Text with its own md toggle and copy button pinned to the top-right, for
+ * result cards that have no header row to put them in.
  */
 export function RenderableText({
   text,
   placeholder = "",
+  copyText = text,
 }: {
   text: string;
   placeholder?: string;
+  /** What the copy button copies, when `text` is only part of the result. */
+  copyText?: string;
 }) {
-  const [rendered, setRendered] = useState(false);
+  const [rendered, setRendered] = useState(true);
 
   return (
     <div className="relative">
       {text && (
-        <div className="absolute top-0 right-0">
+        <div className="absolute top-0 right-0 flex">
           <MarkdownToggle
             pressed={rendered}
             onToggle={() => setRendered((value) => !value)}
           />
+          <CopyButton text={copyText} />
         </div>
       )}
       {rendered && text ? (
-        <div className="pr-8">
+        <div className="pr-16">
           <Markdown>{text}</Markdown>
         </div>
       ) : (
-        <p className={cn("text-sm whitespace-pre-wrap", text && "pr-8")}>
+        <p className={cn("text-sm whitespace-pre-wrap", text && "pr-16")}>
           {text || placeholder}
         </p>
       )}

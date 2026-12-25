@@ -92,3 +92,64 @@ describe("Claude Code bridge", () => {
     expect(await fetchBridgeModels()).toEqual([]);
   });
 });
+
+it("allows only Claude Code completions without an OpenRouter key", async () => {
+  const request = vi.fn(async () => sseResponse(["[DONE]"]));
+  vi.stubGlobal("fetch", request);
+  const options = {
+    apiKey: "",
+    messages: [{ role: "user" as const, content: "hi" }],
+    onDelta: vi.fn(),
+  };
+  await streamChatCompletion({ ...options, model: "claude-code/haiku" });
+  await expect(
+    streamChatCompletion({ ...options, model: "anthropic/claude" }),
+  ).rejects.toMatchObject({ kind: "unauthorized" });
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request).toHaveBeenCalledWith(
+    `${BRIDGE_BASE}/chat/completions`,
+    expect.anything(),
+  );
+});
+
+describe("Claude Code runs that cannot work", () => {
+  const options = {
+    apiKey: "",
+    model: "claude-code/sonnet",
+    messages: [{ role: "user" as const, content: "hi" }],
+    onDelta: () => {},
+  };
+
+  it("says how to start the bridge when it is unreachable", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new TypeError("Failed to fetch");
+      }),
+    );
+    await expect(streamChatCompletion(options)).rejects.toMatchObject({
+      kind: "network",
+      message: expect.stringContaining("pnpm claude-bridge"),
+    });
+  });
+
+  it("refuses a PDF instead of dropping it", async () => {
+    const request = vi.fn();
+    vi.stubGlobal("fetch", request);
+    await expect(
+      streamChatCompletion({
+        ...options,
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "grade" },
+              { type: "file", file: { filename: "a.pdf", file_data: "x" } },
+            ],
+          },
+        ],
+      }),
+    ).rejects.toThrow("cannot read PDFs");
+    expect(request).not.toHaveBeenCalled();
+  });
+});

@@ -1,8 +1,10 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { FileText, Play, RotateCw, Square, X } from "lucide-react";
+import { RunExportMenu } from "@/components/export-menu";
 import { KeyGate } from "@/components/key-gate";
+import { MissingFilesNote } from "@/components/missing-files-note";
 import { ModelPicker } from "@/components/model-picker";
 import { PromptTextarea } from "@/components/prompt-textarea";
 import { ResponseColumn } from "@/components/response-column";
@@ -15,10 +17,20 @@ import {
   type EditalDoc,
   type EditalVerdict,
 } from "@/lib/edital";
+import { useReopened, useRunHistory } from "@/lib/run-history";
+import {
+  columnsToSaved,
+  docToSaved,
+  savedColumns,
+  savedDoc,
+  str,
+  strings,
+} from "@/lib/saved-runs";
 import { PAGE_CONTAINER } from "@/lib/layout";
 import { useModelCatalog } from "@/lib/openrouter/models";
 import { useModelRuns, type RunRequest } from "@/lib/use-model-runs";
-import { useAppStore } from "@/store/app-store";
+import { useAppStore, useDefaultModels } from "@/store/app-store";
+import { toast } from "sonner";
 
 /** PDFs travel base64-encoded inside every request, once per model. */
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -32,19 +44,48 @@ export default function EditalPage() {
 }
 
 function Edital() {
-  const apiKey = useAppStore((s) => s.apiKey);
-  const favorites = useAppStore((s) => s.favorites);
+  const apiKey = useAppStore((s) => s.apiKey ?? "");
+  const defaultModels = useDefaultModels();
   const { byId } = useModelCatalog();
+  const reopened = useReopened("edital");
+  const saved = reopened?.inputs;
   const { runs, busy, start, add, rerun, cancel, cancelAll, remove } =
-    useModelRuns();
+    useModelRuns(savedColumns(reopened));
+  const history = useRunHistory({
+    tool: "edital",
+    reopened,
+    results: runs,
+    settled: runs.length > 0 && !busy,
+    toSaved: columnsToSaved,
+  });
 
-  const [proposal, setProposal] = useState("");
-  const [proposalDoc, setProposalDoc] = useState<EditalDoc | null>(null);
-  const [rules, setRules] = useState("");
-  const [rulesDoc, setRulesDoc] = useState<EditalDoc | null>(null);
-  const [models, setModels] = useState<string[]>(() => favorites.slice(0, 2));
+  const [proposal, setProposal] = useState(str(saved?.proposal));
+  const [proposalDoc, setProposalDoc] = useState<EditalDoc | null>(
+    () => savedDoc(saved?.proposalFile).doc,
+  );
+  const [rules, setRules] = useState(str(saved?.rules));
+  const [rulesDoc, setRulesDoc] = useState<EditalDoc | null>(
+    () => savedDoc(saved?.rulesFile).doc,
+  );
+  /** Files a reopened run used, until a new run replaces it. */
+  const [missing, setMissing] = useState<string[]>(() =>
+    strings([
+      savedDoc(saved?.proposalFile).missing,
+      savedDoc(saved?.rulesFile).missing,
+    ]),
+  );
+  const [models, setModels] = useState<string[]>(() =>
+    reopened ? strings(reopened.models) : defaultModels.slice(0, 2),
+  );
   /** The brief on screen, so a model added later grades the same inputs. */
   const scored = useRef<RunRequest | null>(null);
+
+  // A reopened run goes on with the brief its saved inputs describe. Without
+  // its files there is no such brief, so it can only be read or run afresh.
+  useEffect(() => {
+    if (reopened && missing.length === 0) scored.current = buildRequest();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const canRun =
     (proposalDoc !== null || proposal.trim() !== "") &&
@@ -52,7 +93,6 @@ function Edital() {
     models.length >= 1;
 
   function buildRequest(): RunRequest | null {
-    if (!apiKey) return null;
     const hasPdf = proposalDoc?.kind === "pdf" || rulesDoc?.kind === "pdf";
     return {
       apiKey,
@@ -65,6 +105,13 @@ function Edital() {
   function run() {
     const request = canRun ? buildRequest() : null;
     if (!request) return;
+    history.begin({
+      proposal: proposalDoc ? "" : proposal,
+      proposalFile: docToSaved(proposalDoc),
+      rules: rulesDoc ? "" : rules,
+      rulesFile: docToSaved(rulesDoc),
+    });
+    setMissing([]);
     scored.current = request;
     start(models, request);
   }
@@ -73,9 +120,11 @@ function Edital() {
   function changeModels(next: string[]) {
     setModels(next);
     const request = scored.current;
-    if (runs.length === 0 || !request) return;
+    if (runs.length === 0) return;
     for (const modelId of next) {
-      if (!runs.some((r) => r.modelId === modelId)) add(modelId, request);
+      if (request && !runs.some((r) => r.modelId === modelId)) {
+        add(modelId, request);
+      }
     }
     for (const r of runs) {
       if (!next.includes(r.modelId)) remove(r.modelId);
@@ -115,6 +164,7 @@ function Edital() {
           rows={5}
           placeholder="Paste the edital rules and evaluation criteria, or attach the file below."
         />
+        <MissingFilesNote files={missing} />
         <ModelPicker
           mode="multi"
           value={models}
@@ -135,6 +185,9 @@ function Edital() {
                 <RotateCw /> Evaluate again
               </Button>
             )
+          )}
+          {runs.length > 0 && (
+            <RunExportMenu getRun={history.current} disabled={busy} />
           )}
           {runs.length > 0 && (
             <span className="text-muted-foreground text-xs">
@@ -332,8 +385,11 @@ function Edital() {
                   run={columnRun}
                   model={byId.get(columnRun.modelId)}
                   onRerun={() => {
-                    const request = scored.current ?? buildRequest();
-                    if (request) rerun(columnRun.modelId, request);
+                    if (scored.current) {
+                      rerun(columnRun.modelId, scored.current);
+                    } else {
+                      toast.info("Attach the files again and press Evaluate.");
+                    }
                   }}
                   onCancel={() => cancel(columnRun.modelId)}
                   onRemove={() => {

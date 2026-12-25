@@ -2,10 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Play, Square } from "lucide-react";
+import { RunExportMenu } from "@/components/export-menu";
 import { KeyGate } from "@/components/key-gate";
+import { LanguageField } from "@/components/language-field";
 import { RenderableText } from "@/components/markdown";
 import { ModelPicker } from "@/components/model-picker";
 import { PromptTextarea } from "@/components/prompt-textarea";
+import { RunMetrics, StepMetrics } from "@/components/run-metrics";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -16,10 +19,21 @@ import {
   passed,
   type Attempt,
 } from "@/lib/judge";
+import { measureCompletion, type CallMetrics } from "@/lib/call-metrics";
+import type { HistoryEntry } from "@/lib/history";
+import { withLanguage } from "@/lib/languages";
+import { saveRun, useReopened } from "@/lib/run-history";
+import {
+  num,
+  savedAttempts,
+  savedCalls,
+  savedLanguage,
+  str,
+} from "@/lib/saved-runs";
 import { PAGE_CONTAINER } from "@/lib/layout";
-import { streamChatCompletion } from "@/lib/openrouter/client";
+import { useModelCatalog } from "@/lib/openrouter/models";
 import { OpenRouterError } from "@/lib/openrouter/types";
-import { useAppStore } from "@/store/app-store";
+import { useAppStore, useDefaultModels } from "@/store/app-store";
 
 const MAX_ROUNDS = 10;
 
@@ -32,20 +46,37 @@ export default function JudgePage() {
 }
 
 function Judge() {
-  const apiKey = useAppStore((s) => s.apiKey);
-  const favorites = useAppStore((s) => s.favorites);
+  const apiKey = useAppStore((s) => s.apiKey ?? "");
+  const defaultModels = useDefaultModels();
+  const { byId } = useModelCatalog();
 
-  const [task, setTask] = useState("");
-  const [requirement, setRequirement] = useState("");
-  const [minScore, setMinScore] = useState("");
+  const reopened = useReopened("judge");
+  const saved = reopened?.inputs;
+
+  const [task, setTask] = useState(str(saved?.task));
+  const [requirement, setRequirement] = useState(str(saved?.requirement));
+  const [minScore, setMinScore] = useState(str(saved?.minScore));
   const [challenger, setChallenger] = useState<string | null>(
-    favorites[0] ?? null,
+    (str(saved?.challenger) || defaultModels[0]) ?? null,
   );
-  const [judge, setJudge] = useState<string | null>(favorites[1] ?? null);
-  const [rounds, setRounds] = useState(5);
-  const [attempts, setAttempts] = useState<Attempt[]>([]);
+  const [judge, setJudge] = useState<string | null>(
+    (str(saved?.judge) || defaultModels[1]) ?? null,
+  );
+  const [language, setLanguage] = useState(() => savedLanguage(saved));
+  const [rounds, setRounds] = useState(num(saved?.rounds, 5));
+  const [attempts, setAttempts] = useState<Attempt[]>(() =>
+    savedAttempts(reopened),
+  );
+  /** Every call of the run, challenger and judge, for the total. */
+  const [calls, setCalls] = useState<CallMetrics[]>(() =>
+    savedCalls(reopened?.metrics.calls),
+  );
   const [running, setRunning] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(
+    str(reopened?.outputs.error) || null,
+  );
+  /** The finished run on screen, as history saved it, for export. */
+  const [ran, setRan] = useState<HistoryEntry | null>(reopened);
   const controller = useRef<AbortController | null>(null);
 
   // Leaving the page must not leave the loop billing against the key.
@@ -64,43 +95,64 @@ function Judge() {
   const won = last ? passed(last, threshold) : false;
 
   async function run() {
-    if (!canRun || !apiKey) return;
+    if (!canRun) return;
     controller.current?.abort();
     const abort = new AbortController();
     controller.current = abort;
     setAttempts([]);
+    setCalls([]);
+    setRan(null);
     setError(null);
     setRunning(true);
 
+    const createdAt = Date.now();
     const done: Attempt[] = [];
+    /** Every attempt, also one the judge has not scored yet. */
+    const written: Attempt[] = [];
+    const spent: CallMetrics[] = [];
+    let failure: string | null = null;
     try {
       for (let round = 0; round < rounds; round++) {
         const attempt: Attempt = { text: "", judgment: null };
-        await streamChatCompletion({
-          apiKey,
-          model: challenger!,
-          messages: buildChallengerMessages(task, requirement, done.at(-1)),
-          signal: abort.signal,
-          onDelta: (delta) => {
-            attempt.text += delta;
-            setAttempts([...done, { ...attempt }]);
+        written.push(attempt);
+        const record = (call: CallMetrics) => {
+          attempt.calls = [...(attempt.calls ?? []), call];
+          spent.push(call);
+          setCalls([...spent]);
+          if (attempt.text) setAttempts([...done, { ...attempt }]);
+        };
+        await measureCompletion(
+          {
+            apiKey,
+            model: challenger!,
+            messages: withLanguage(
+              buildChallengerMessages(task, requirement, done.at(-1)),
+              language,
+            ),
+            signal: abort.signal,
+            onDelta: (delta) => {
+              attempt.text += delta;
+              setAttempts([...done, { ...attempt }]);
+            },
           },
-        });
+          record,
+        );
 
         let verdict = "";
-        await streamChatCompletion({
-          apiKey,
-          model: judge!,
-          messages: buildJudgeMessages(
-            task,
-            requirement,
-            attempt.text,
-            threshold,
-          ),
-          temperature: 0,
-          signal: abort.signal,
-          onDelta: (delta) => (verdict += delta),
-        });
+        await measureCompletion(
+          {
+            apiKey,
+            model: judge!,
+            messages: withLanguage(
+              buildJudgeMessages(task, requirement, attempt.text, threshold),
+              language,
+            ),
+            temperature: 0,
+            signal: abort.signal,
+            onDelta: (delta) => (verdict += delta),
+          },
+          record,
+        );
         attempt.judgment = parseJudgment(verdict);
         if (!attempt.judgment) {
           throw new Error(`The judge did not reply with a verdict: ${verdict}`);
@@ -111,10 +163,33 @@ function Judge() {
       }
     } catch (e) {
       if (!(e instanceof OpenRouterError && e.kind === "aborted")) {
-        setError(e instanceof Error ? e.message : String(e));
+        failure = e instanceof Error ? e.message : String(e);
+        setError(failure);
       }
     } finally {
       setRunning(false);
+      const attempts = written.filter((attempt) => attempt.text !== "");
+      if (attempts.length > 0 || failure) {
+        setRan(
+          saveRun({
+            id: crypto.randomUUID(),
+            tool: "judge",
+            createdAt,
+            inputs: {
+              task,
+              requirement,
+              minScore,
+              challenger,
+              judge,
+              rounds,
+              language,
+            },
+            outputs: { attempts, error: failure },
+            models: [challenger!, judge!],
+            metrics: { calls: spent },
+          }),
+        );
+      }
     }
   }
 
@@ -162,6 +237,7 @@ function Judge() {
         </div>
 
         <div className="flex flex-wrap items-end gap-3">
+          <LanguageField value={language} onChange={setLanguage} />
           <div className="space-y-1.5">
             <Label htmlFor="rounds">Max rounds</Label>
             <Input
@@ -211,7 +287,9 @@ function Judge() {
               <Square /> Stop
             </Button>
           )}
+          {ran && <RunExportMenu getRun={() => ran} />}
         </div>
+        <RunMetrics calls={calls} byId={byId} className="border-t pt-3" />
       </div>
 
       {attempts.length === 0 ? (
@@ -254,6 +332,11 @@ function Judge() {
                     Judge: {attempt.judgment.feedback}
                   </p>
                 )}
+                <StepMetrics
+                  calls={attempt.calls ?? []}
+                  byId={byId}
+                  className="mt-2"
+                />
               </li>
             ))}
           </ul>

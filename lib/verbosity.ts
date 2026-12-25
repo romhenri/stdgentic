@@ -16,6 +16,7 @@ export const SERVICE_OUTPUT_TYPE = {
   judge: "decision",
   generate: "prompt",
   backtranslate: "translation",
+  translate: "translation",
 } as const satisfies Record<string, OutputType>;
 
 export type ServiceId = keyof typeof SERVICE_OUTPUT_TYPE;

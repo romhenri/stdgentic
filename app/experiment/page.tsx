@@ -1,27 +1,83 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronDown, Play, Plus, RotateCw, Square, X } from "lucide-react";
+import { Play, Plus, RotateCw, Square, X } from "lucide-react";
+import { RunExportMenu } from "@/components/export-menu";
 import { KeyGate } from "@/components/key-gate";
 import { ModelPicker } from "@/components/model-picker";
 import { VerbosityPicker } from "@/components/verbosity-picker";
 import { withVerbosity, type VerbosityId } from "@/lib/verbosity";
 import { PromptTextarea } from "@/components/prompt-textarea";
+import { SystemPromptField } from "@/components/system-prompt-field";
 import { ResponseColumn } from "@/components/response-column";
+import { SyncScrollToggle, useSyncScroll } from "@/components/sync-scroll";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PAGE_CONTAINER } from "@/lib/layout";
+import { useReopened, useRunHistory } from "@/lib/run-history";
+import {
+  num,
+  oneModelToSaved,
+  records,
+  savedColumns,
+  savedVerbosity,
+  str,
+} from "@/lib/saved-runs";
 import { useModelCatalog } from "@/lib/openrouter/models";
 import type { ChatMessage } from "@/lib/openrouter/types";
 import { useModelRuns, type RunRequest } from "@/lib/use-model-runs";
-import { useAppStore } from "@/store/app-store";
+import { useAppStore, useDefaultModels } from "@/store/app-store";
 
 const MIN_VARIANTS = 1;
 const MAX_VARIANTS = 5;
 
+interface Variant {
+  /** Its number on screen, shared by the field and its result column. */
+  id: number;
+  text: string;
+}
+
+/** What every variant of a run shares. */
+interface Settings {
+  apiKey: string;
+  model: string;
+  systemPrompt: string;
+  verbosity: VerbosityId | null;
+  temperature: number;
+}
+
 /** Column key per variant; the hook keys runs by it. */
-const key = (index: number) => `variant-${index + 1}`;
+const key = (id: number) => `variant-${id}`;
+
+const renumber = (variants: Variant[]) =>
+  variants.map((variant, i) => ({ ...variant, id: i + 1 }));
+
+function buildRequest(text: string, settings: Settings): RunRequest {
+  const messages: ChatMessage[] = [];
+  if (settings.systemPrompt.trim()) {
+    messages.push({ role: "system", content: settings.systemPrompt });
+  }
+  messages.push({ role: "user", content: text });
+  return {
+    apiKey: settings.apiKey,
+    model: settings.model,
+    messages: withVerbosity(messages, settings.verbosity),
+    temperature: settings.temperature,
+  };
+}
+
+const buildRequests = (variants: Variant[], settings: Settings) =>
+  Object.fromEntries(
+    variants.map((v) => [key(v.id), buildRequest(v.text, settings)]),
+  );
+
+function savedVariants(value: unknown): Variant[] {
+  return records(value).map((v, i) => ({
+    id: num(v.id, i + 1),
+    text: str(v.text),
+  }));
+}
 
 export default function ExperimentPage() {
   return (
@@ -32,21 +88,56 @@ export default function ExperimentPage() {
 }
 
 function Experiment() {
-  const apiKey = useAppStore((s) => s.apiKey);
-  const favorites = useAppStore((s) => s.favorites);
+  const apiKey = useAppStore((s) => s.apiKey ?? "");
+  const defaultModels = useDefaultModels();
   const { byId } = useModelCatalog();
-  const { runs, busy, start, rerun, cancel, cancelAll, remove } =
-    useModelRuns();
+  const reopened = useReopened("experiment");
+  const saved = reopened?.inputs;
+  const { runs, busy, start, add, rerun, cancel, cancelAll, remove } =
+    useModelRuns(savedColumns(reopened));
+  const history = useRunHistory({
+    tool: "experiment",
+    reopened,
+    results: runs,
+    settled: runs.length > 0 && !busy,
+    toSaved: oneModelToSaved,
+  });
 
-  const [model, setModel] = useState<string | null>(favorites[0] ?? null);
-  const [systemPrompt, setSystemPrompt] = useState("");
-  const [verbosity, setVerbosity] = useState<VerbosityId | null>(null);
+  const [model, setModel] = useState<string | null>(
+    (str(saved?.model) || defaultModels[0]) ?? null,
+  );
+  const [systemPrompt, setSystemPrompt] = useState(str(saved?.systemPrompt));
+  const [verbosity, setVerbosity] = useState<VerbosityId | null>(() =>
+    savedVerbosity(saved?.verbosity),
+  );
 
-  const [showSystem, setShowSystem] = useState(false);
-  const [variants, setVariants] = useState<string[]>(["", ""]);
-  const [temperature, setTemperature] = useState("1");
-  /** Requests the columns on screen ran with, so a rerun ignores later edits. */
-  const [requests, setRequests] = useState<Record<string, RunRequest>>({});
+  const [variants, setVariants] = useState<Variant[]>(() => {
+    const ran = savedVariants(saved?.variants);
+    if (ran.length > 0) return ran;
+    return [
+      { id: 1, text: "" },
+      { id: 2, text: "" },
+    ];
+  });
+  const [temperature, setTemperature] = useState(str(saved?.temperature, "1"));
+  /** Settings the columns on screen ran with, which a run added later reuses. */
+  const [settings, setSettings] = useState<Settings | null>(() =>
+    reopened && model
+      ? {
+          apiKey,
+          model,
+          systemPrompt,
+          verbosity,
+          temperature: Number(temperature),
+        }
+      : null,
+  );
+  /** Requests those columns ran with, so a rerun ignores later edits. */
+  const [requests, setRequests] = useState<Record<string, RunRequest>>(() =>
+    settings ? buildRequests(variants, settings) : {},
+  );
+
+  const syncScroll = useSyncScroll();
 
   const parsedTemperature = Number(temperature);
   const temperatureValid =
@@ -57,66 +148,84 @@ function Experiment() {
   const canRun =
     model !== null &&
     temperatureValid &&
-    variants.every((variant) => variant.trim() !== "");
+    variants.every((variant) => variant.text.trim() !== "");
+  const hasRuns = runs.length > 0;
+  /** Variants written since the run. A removed column does not count as new. */
+  const added = hasRuns ? variants.filter((v) => !(key(v.id) in requests)) : [];
+  const tooMany = runs.length + added.length > MAX_VARIANTS;
+  const canAdd =
+    added.length > 0 && !tooMany && added.every((v) => v.text.trim() !== "");
 
-  function setVariant(index: number, text: string) {
-    setVariants((prev) => prev.map((v, i) => (i === index ? text : v)));
+  function setVariant(id: number, text: string) {
+    setVariants((prev) => prev.map((v) => (v.id === id ? { id, text } : v)));
+  }
+
+  function addVariant() {
+    // Skip the number of any column that ran, even if its field is gone.
+    let id = Math.max(...variants.map((v) => v.id)) + 1;
+    while (hasRuns && key(id) in requests) id++;
+    setVariants([...variants, { id, text: variants.at(-1)?.text ?? "" }]);
+  }
+
+  function removeVariant(id: number) {
+    const rest = variants.filter((v) => v.id !== id);
+    // With results on screen, the numbers must keep matching the columns.
+    setVariants(hasRuns ? rest : renumber(rest));
   }
 
   function run() {
-    if (!canRun || !apiKey) return;
-    const next: Record<string, RunRequest> = {};
-    variants.forEach((variant, i) => {
-      const messages: ChatMessage[] = [];
-      if (systemPrompt.trim()) {
-        messages.push({ role: "system", content: systemPrompt });
-      }
-      messages.push({ role: "user", content: variant });
-      next[key(i)] = {
-        apiKey,
-        model,
-        messages: withVerbosity(messages, verbosity),
-        temperature: parsedTemperature,
-      };
+    if (!canRun) return;
+    const shared: Settings = {
+      apiKey,
+      model,
+      systemPrompt,
+      verbosity,
+      temperature: parsedTemperature,
+    };
+    const numbered = renumber(variants);
+    const next = buildRequests(numbered, shared);
+    history.begin({
+      model,
+      systemPrompt,
+      verbosity,
+      temperature,
+      variants: numbered,
     });
+    setVariants(numbered);
+    setSettings(shared);
     setRequests(next);
     start(Object.keys(next), (k) => next[k]);
+  }
+
+  /** Runs only the new variants, on the settings the others ran with. */
+  function addRuns() {
+    if (!canAdd || !settings) return;
+    const next = buildRequests(added, settings);
+    history.extend((inputs) => ({
+      variants: [...savedVariants(inputs.variants), ...added],
+    }));
+    setRequests((prev) => ({ ...prev, ...next }));
+    for (const [k, request] of Object.entries(next)) add(k, request);
   }
 
   return (
     <main className={`flex flex-1 flex-col gap-8 py-8 ${PAGE_CONTAINER}`}>
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_21rem] lg:gap-10">
         <div className="space-y-3">
-          <button
-            type="button"
-            onClick={() => setShowSystem((open) => !open)}
-            className="text-muted-foreground hover:text-foreground flex items-center gap-1 text-xs"
-            aria-expanded={showSystem}
-          >
-            <ChevronDown
-              className={`size-3.5 transition-transform ${showSystem ? "" : "-rotate-90"}`}
-            />
-            System prompt {systemPrompt.trim() ? "(set)" : "(optional, shared)"}
-          </button>
-          {showSystem && (
-            <PromptTextarea
-              label="System prompt"
-              value={systemPrompt}
-              onChange={setSystemPrompt}
-              onSubmit={run}
-              rows={3}
-              placeholder="You are a…"
-            />
-          )}
+          <SystemPromptField
+            value={systemPrompt}
+            onChange={setSystemPrompt}
+            onSubmit={run}
+          />
 
           {variants.map((variant, i) => (
-            <div key={i} className="flex items-start gap-2">
+            <div key={variant.id} className="flex items-start gap-2">
               <div className="flex-1">
                 <PromptTextarea
-                  label={`Variant ${i + 1}`}
+                  label={`Variant ${variant.id}`}
                   required
-                  value={variant}
-                  onChange={(text) => setVariant(i, text)}
+                  value={variant.text}
+                  onChange={(text) => setVariant(variant.id, text)}
                   onSubmit={run}
                   rows={4}
                   placeholder={
@@ -131,10 +240,8 @@ function Experiment() {
                 size="icon"
                 className="mt-6"
                 disabled={variants.length <= MIN_VARIANTS}
-                onClick={() =>
-                  setVariants((prev) => prev.filter((_, j) => j !== i))
-                }
-                aria-label={`Remove variant ${i + 1}`}
+                onClick={() => removeVariant(variant.id)}
+                aria-label={`Remove variant ${variant.id}`}
               >
                 <X />
               </Button>
@@ -144,7 +251,7 @@ function Experiment() {
             variant="outline"
             size="sm"
             disabled={variants.length >= MAX_VARIANTS}
-            onClick={() => setVariants((prev) => [...prev, prev.at(-1) ?? ""])}
+            onClick={addVariant}
           >
             <Plus /> Add variant
           </Button>
@@ -186,6 +293,11 @@ function Experiment() {
             <Button onClick={run} disabled={!canRun || busy}>
               <Play /> Run
             </Button>
+            {hasRuns && (
+              <Button variant="outline" onClick={addRuns} disabled={!canAdd}>
+                <Plus /> Add new run
+              </Button>
+            )}
             {busy ? (
               <Button variant="outline" onClick={cancelAll}>
                 <Square /> Cancel all
@@ -197,7 +309,20 @@ function Experiment() {
                 </Button>
               )
             )}
+            {hasRuns && (
+              <RunExportMenu getRun={history.current} disabled={busy} />
+            )}
+            {runs.length > 1 && <SyncScrollToggle {...syncScroll.toggle} />}
           </div>
+          {hasRuns && (
+            <p className="text-muted-foreground text-xs">
+              {tooMany
+                ? `Up to ${MAX_VARIANTS} results fit on screen. Remove a column first.`
+                : added.length > 0
+                  ? `Add new run will add variant ${added.map((v) => v.id).join(", ")}, with the same model and settings as the results below.`
+                  : "To add a run, add a variant first."}
+            </p>
+          )}
         </div>
       </div>
 
@@ -219,6 +344,7 @@ function Experiment() {
                 onRerun={() => request && rerun(columnRun.modelId, request)}
                 onCancel={() => cancel(columnRun.modelId)}
                 onRemove={() => remove(columnRun.modelId)}
+                {...syncScroll.column}
               />
             );
           })}

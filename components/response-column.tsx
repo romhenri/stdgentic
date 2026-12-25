@@ -3,14 +3,13 @@
 import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
-  Check,
-  Copy,
   Maximize2,
   MoreVertical,
   RotateCw,
   Square,
   Trash2,
 } from "lucide-react";
+import { CopyButton } from "@/components/copy-button";
 import { Markdown, MarkdownToggle } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import {
@@ -56,41 +55,6 @@ function errorAdvice(run: ColumnRun): string | null {
   }
 }
 
-/** Copy-to-clipboard with a brief confirmation tick. */
-export function CopyButton({
-  text,
-  size = "icon-sm",
-  label = "Copy output",
-}: {
-  text: string;
-  size?: "icon-sm" | "sm";
-  label?: string;
-}) {
-  const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 1500);
-    return () => clearTimeout(timer);
-  }, [copied]);
-
-  return (
-    <Button
-      variant="ghost"
-      size={size}
-      aria-label={label}
-      title={label}
-      disabled={text === ""}
-      onClick={() => {
-        void navigator.clipboard.writeText(text).then(() => setCopied(true));
-      }}
-    >
-      {copied ? <Check className="text-emerald-400" /> : <Copy />}
-      {size === "sm" && (copied ? "Copied" : "Copy")}
-    </Button>
-  );
-}
-
 function Metrics({
   run,
   model,
@@ -134,6 +98,8 @@ interface ResponseColumnProps {
   model: OpenRouterModel | undefined;
   /** Replaces the model name as the column title. */
   label?: string;
+  /** One line under the header, such as how it compares to another column. */
+  note?: string;
   onRerun: () => void;
   onCancel: () => void;
   onRemove: () => void;
@@ -146,6 +112,7 @@ export function ResponseColumn({
   run,
   model,
   label,
+  note,
   onRerun,
   onCancel,
   onRemove,
@@ -153,7 +120,7 @@ export function ResponseColumn({
   scrollRatio,
 }: ResponseColumnProps) {
   const [expanded, setExpanded] = useState(false);
-  const [rendered, setRendered] = useState(false);
+  const [rendered, setRendered] = useState(true);
   const bodyRef = useRef<HTMLDivElement>(null);
   const applyingRemote = useRef(false);
 
@@ -228,7 +195,13 @@ export function ResponseColumn({
   return (
     <>
       {/* A pane: its border lights up while focus is inside, like tmux. */}
-      <section className="bg-card focus-within:border-primary flex min-h-[22rem] flex-col overflow-hidden border sm:min-h-0">
+      <section
+        className={cn(
+          "bg-card focus-within:border-primary flex min-h-[22rem] flex-col overflow-hidden border sm:min-h-0",
+          // A column grows with its text, so it only scrolls once capped.
+          onScroll && "max-h-[75vh]",
+        )}
+      >
         <header className="flex items-center gap-2 border-b px-4 py-2.5">
           <span
             className={cn("size-2 shrink-0 rounded-full", status.dot)}
@@ -278,6 +251,11 @@ export function ResponseColumn({
           </DropdownMenu>
         </header>
 
+        {note && (
+          <p className="text-muted-foreground border-b px-4 py-1.5 text-xs">
+            {note}
+          </p>
+        )}
         {body}
         <Metrics run={run} model={model} />
       </section>

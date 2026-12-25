@@ -48,6 +48,7 @@ export const SERVICE_INFO: Record<ServiceId, { title: string; href: string }> =
     judge: { title: "Judge Brute Force", href: "/judge" },
     generate: { title: "Prompt Generator", href: "/generate" },
     backtranslate: { title: "Backtranslation", href: "/backtranslate" },
+    translate: { title: "Translate", href: "/prompted/translate" },
   };
 
 export function servicesOfType(type: OutputType): ServiceId[] {

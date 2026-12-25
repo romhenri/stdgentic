@@ -3,9 +3,8 @@ import type { PromptStyle } from "@/store/app-store";
 export interface GeneratorInput {
   /** What the finished prompt should accomplish. Required. */
   task: string;
-  context?: string;
-  outputFormat?: string;
-  constraints?: string;
+  /** Background, output format and limits, in the user's own words. */
+  details?: string;
   promptStyle: PromptStyle;
   /** Id of the model the generated prompt is meant to be run against. */
   targetModel?: string | null;
@@ -29,6 +28,26 @@ function section(heading: string, body: string | undefined | null): string {
 }
 
 /**
+ * Saved runs may hold context, output format and constraints as separate
+ * fields. Folds them into the one details text, labelled so none is lost.
+ */
+export function mergeDetails(saved: {
+  context?: string;
+  outputFormat?: string;
+  constraints?: string;
+}): string {
+  const format = saved.outputFormat?.trim();
+  const constraints = saved.constraints?.trim();
+  return [
+    saved.context?.trim(),
+    format && `Output format: ${format}`,
+    constraints && `Constraints: ${constraints}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+/**
  * Builds the instruction we send to the generator model. Kept as a plain
  * template function so it is cheap to iterate on.
  */
@@ -37,7 +56,7 @@ export function buildGeneratorPrompt(input: GeneratorInput): string {
 
 What the finished prompt must accomplish:
 ${input.task.trim()}
-${section("Background and audience", input.context)}${section("Required output format", input.outputFormat)}${section("Constraints (tone, length, things to avoid)", input.constraints)}
+${section("Details to respect (may cover background, audience, output format, tone, length and things to avoid)", input.details)}
 The finished prompt is ${STYLE_BRIEF[input.promptStyle]}
 ${
   input.targetModel

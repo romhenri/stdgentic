@@ -1,18 +1,31 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, Play, Square } from "lucide-react";
+import { ArrowRight, Play, RotateCw, Square } from "lucide-react";
+import { CopyButton } from "@/components/copy-button";
+import { RunExportMenu } from "@/components/export-menu";
 import { KeyGate } from "@/components/key-gate";
 import { ModelPicker } from "@/components/model-picker";
 import { PromptTextarea } from "@/components/prompt-textarea";
+import { RunMetrics } from "@/components/run-metrics";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { buildTranslatePrompt, planHops, type Hop } from "@/lib/backtranslate";
+import { measureCompletion } from "@/lib/call-metrics";
+import { useReopened, useRunHistory } from "@/lib/run-history";
+import {
+  chainsToSaved,
+  num,
+  savedChains,
+  str,
+  strings,
+  type Chain,
+} from "@/lib/saved-runs";
 import { PAGE_CONTAINER } from "@/lib/layout";
-import { streamChatCompletion } from "@/lib/openrouter/client";
+import { useModelCatalog } from "@/lib/openrouter/models";
 import { OpenRouterError } from "@/lib/openrouter/types";
-import { useAppStore } from "@/store/app-store";
+import { useAppStore, useDefaultModels } from "@/store/app-store";
 
 const MAX_MODELS = 6;
 const MAX_ROUNDS = 5;
@@ -34,14 +47,6 @@ const LANGUAGES = [
   "Swahili",
 ];
 
-interface Chain {
-  hops: Hop[];
-  /** texts[i] is the output of hop i; the last one may still be streaming. */
-  texts: string[];
-  running: boolean;
-  error: string | null;
-}
-
 export default function BacktranslatePage() {
   return (
     <KeyGate>
@@ -51,21 +56,36 @@ export default function BacktranslatePage() {
 }
 
 function Backtranslate() {
-  const apiKey = useAppStore((s) => s.apiKey);
-  const favorites = useAppStore((s) => s.favorites);
+  const apiKey = useAppStore((s) => s.apiKey ?? "");
+  const defaultModels = useDefaultModels();
+  const { byId } = useModelCatalog();
 
-  const [text, setText] = useState("");
-  const [langA, setLangA] = useState("English");
-  const [langB, setLangB] = useState("Japanese");
-  const [rounds, setRounds] = useState(2);
-  const [models, setModels] = useState<string[]>(() => favorites.slice(0, 2));
-  const [chains, setChains] = useState<Record<string, Chain>>({});
+  const reopened = useReopened("backtranslate");
+  const saved = reopened?.inputs;
+
+  const [text, setText] = useState(str(saved?.text));
+  const [langA, setLangA] = useState(str(saved?.langA, "English"));
+  const [langB, setLangB] = useState(str(saved?.langB, "Japanese"));
+  const [rounds, setRounds] = useState(num(saved?.rounds, 2));
+  const [models, setModels] = useState<string[]>(() =>
+    reopened ? strings(reopened.models) : defaultModels.slice(0, 2),
+  );
+  const [chains, setChains] = useState<Record<string, Chain>>(() =>
+    savedChains(reopened),
+  );
   const controller = useRef<AbortController | null>(null);
 
   // Leaving the page must not leave chains billing against the user's key.
   useEffect(() => () => controller.current?.abort(), []);
 
   const busy = Object.values(chains).some((chain) => chain.running);
+  const history = useRunHistory({
+    tool: "backtranslate",
+    reopened,
+    results: chains,
+    settled: Object.keys(chains).length > 0 && !busy,
+    toSaved: chainsToSaved,
+  });
   const canRun =
     text.trim() !== "" &&
     langA.trim() !== "" &&
@@ -83,32 +103,37 @@ function Backtranslate() {
   /** One model's hops run in order, since each needs the last one's output. */
   async function runChain(
     modelId: string,
+    source: string,
     hops: Hop[],
     key: string,
     signal: AbortSignal,
   ) {
-    let current = text;
+    let current = source;
     try {
       for (let i = 0; i < hops.length; i++) {
         let out = "";
-        await streamChatCompletion({
-          apiKey: key,
-          model: modelId,
-          messages: [
-            { role: "user", content: buildTranslatePrompt(current, hops[i]) },
-          ],
-          temperature: 0,
-          signal,
-          onDelta: (delta) => {
-            out += delta;
-            const live = out;
-            patch(modelId, (chain) => {
-              const texts = [...chain.texts];
-              texts[i] = live;
-              return { texts };
-            });
+        await measureCompletion(
+          {
+            apiKey: key,
+            model: modelId,
+            messages: [
+              { role: "user", content: buildTranslatePrompt(current, hops[i]) },
+            ],
+            temperature: 0,
+            signal,
+            onDelta: (delta) => {
+              out += delta;
+              const live = out;
+              patch(modelId, (chain) => {
+                const texts = [...chain.texts];
+                texts[i] = live;
+                return { texts };
+              });
+            },
           },
-        });
+          (call) =>
+            patch(modelId, (chain) => ({ calls: [...chain.calls, call] })),
+        );
         current = out;
       }
       patch(modelId, () => ({ running: false }));
@@ -127,20 +152,53 @@ function Backtranslate() {
   }
 
   function run() {
-    if (!canRun || !apiKey) return;
+    if (!canRun) return;
     controller.current?.abort();
     const abort = new AbortController();
     controller.current = abort;
     const hops = planHops(langA.trim(), langB.trim(), rounds);
+    history.begin({ text, langA, langB, rounds });
     setChains(
       Object.fromEntries(
         models.map((id) => [
           id,
-          { hops, texts: [], running: true, error: null },
+          {
+            source: text,
+            hops,
+            texts: [],
+            calls: [],
+            running: true,
+            error: null,
+          },
         ]),
       ),
     );
-    for (const id of models) void runChain(id, hops, apiKey, abort.signal);
+    for (const id of models) {
+      void runChain(id, text, hops, apiKey, abort.signal);
+    }
+  }
+
+  /** Repeats one model's chain from its original text, leaving the rest. */
+  function rerun(modelId: string) {
+    const chain = chains[modelId];
+    if (chain.running) return;
+    // Share the live controller so Cancel all covers this one too.
+    if (!controller.current || controller.current.signal.aborted) {
+      controller.current = new AbortController();
+    }
+    patch(modelId, () => ({
+      texts: [],
+      calls: [],
+      running: true,
+      error: null,
+    }));
+    void runChain(
+      modelId,
+      chain.source,
+      chain.hops,
+      apiKey,
+      controller.current.signal,
+    );
   }
 
   const ids = Object.keys(chains);
@@ -225,6 +283,9 @@ function Backtranslate() {
               <Square /> Cancel all
             </Button>
           )}
+          {ids.length > 0 && (
+            <RunExportMenu getRun={history.current} disabled={busy} />
+          )}
         </div>
       </div>
 
@@ -243,8 +304,25 @@ function Backtranslate() {
                 : null;
             return (
               <section key={id} className="space-y-3 rounded-xl border p-3">
-                <h2 className="truncate font-mono text-xs">{id}</h2>
-                <Step label={`Original (${langA})`} body={text} />
+                <div className="flex items-center gap-2">
+                  <h2 className="min-w-0 flex-1 truncate font-mono text-xs">
+                    {id}
+                  </h2>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={`Rerun ${id}`}
+                    title="Rerun this model"
+                    disabled={chain.running}
+                    onClick={() => rerun(id)}
+                  >
+                    <RotateCw />
+                  </Button>
+                </div>
+                <Step
+                  label={`Original (${chain.hops[0].from})`}
+                  body={chain.source}
+                />
                 {chain.hops.map((hop, i) => (
                   <Step
                     key={i}
@@ -256,6 +334,7 @@ function Backtranslate() {
                     }
                     body={chain.texts[i]}
                     pending={chain.running && chain.texts[i] === undefined}
+                    copyLabel={`Copy ${hop.to} text`}
                   />
                 ))}
                 {chain.error && (
@@ -263,11 +342,16 @@ function Backtranslate() {
                 )}
                 {last !== null && (
                   <p className="text-muted-foreground text-xs">
-                    {last.trim() === text.trim()
+                    {last.trim() === chain.source.trim()
                       ? "Came back identical to the original."
                       : "Came back different from the original."}
                   </p>
                 )}
+                <RunMetrics
+                  calls={chain.calls}
+                  byId={byId}
+                  className="border-t pt-2.5"
+                />
               </section>
             );
           })}
@@ -281,14 +365,20 @@ function Step({
   label,
   body,
   pending,
+  copyLabel,
 }: {
   label: React.ReactNode;
   body?: string;
   pending?: boolean;
+  /** Set on translations, which get a copy button with this label. */
+  copyLabel?: string;
 }) {
   return (
     <div>
-      <div className="text-muted-foreground mb-1 text-xs">{label}</div>
+      <div className="text-muted-foreground mb-1 flex items-center justify-between text-xs">
+        <span>{label}</span>
+        {copyLabel && <CopyButton text={body ?? ""} label={copyLabel} />}
+      </div>
       <p className="bg-muted/40 rounded-md p-2 text-sm whitespace-pre-wrap">
         {body || (pending ? "…" : "")}
       </p>

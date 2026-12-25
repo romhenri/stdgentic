@@ -85,9 +85,9 @@ Content-Type: application/json
 
 **Inputs:**
 - `task` (required, textarea): what the user wants the prompt to accomplish.
-- `context` (optional textarea): domain, audience, background.
-- `outputFormat` (optional): free text or preset chips (JSON, markdown, bullet list, code, prose).
-- `constraints` (optional): tone, length, things to avoid.
+- `details` (optional textarea): background, audience, output format, tone, length, things to avoid. Saved to history as `context`; older runs with separate `outputFormat` and `constraints` are merged into it when reopened.
+
+The rest sits behind a collapsed **Options** toggle, which shows the current choices:
 - `promptStyle` (select): `system prompt` | `user prompt` | `agent instructions`.
 - `targetModel` (optional, single-select from ModelPicker): the model the generated prompt is *meant for*; mention it in the meta-prompt so the output is tuned to it.
 - `generatorModel` (single-select): the model that *writes* the prompt. Defaults to a strong instruction-following model.
@@ -96,7 +96,7 @@ Content-Type: application/json
 - A meta-prompt (kept in `lib/meta-prompts/generator.ts`, exported as a template function — easy to iterate on) instructs the generator model to return a production-ready prompt.
 - The generated prompt must be structured: role/objective, context, step-by-step instructions, constraints, output format, and 1–2 few-shot examples when they help. It must be returned as **raw text inside a single fenced block**, with no commentary outside it, so we can extract it reliably.
 - Stream the output token by token into a result panel.
-- Result panel actions: **Copy**, **Edit** (becomes an editable textarea), **Regenerate**, and **Send to Comparison** (hands the prompt over through the store, not a query string).
+- Result panel actions: **Copy**, **Edit** (becomes an editable textarea), **Regenerate**, and **Test in compare models** (hands the prompt over through the store, not a query string).
 - Save each generation to history (see §8).
 
 ---
@@ -129,8 +129,8 @@ Content-Type: application/json
 ## 8. History (shared, minimal)
 
 - `localStorage` key `pf:history`, capped at the 50 most recent entries.
-- Entry: `{ id, tool: 'generate' | 'compare', createdAt, inputs, outputs, models, metrics }`.
-- A `/history` page lists entries with a one-line preview; clicking one restores it into the relevant tool. Individual delete + "clear all".
+- Entry: `{ id, tool, createdAt, inputs, outputs, models, metrics }`.
+- A `/history` page lists entries with a one-line preview; clicking one restores its inputs and results into the service that made it. Every service that runs a model saves here. PDFs are left out, only their name is kept. Individual delete + "clear all".
 - Guard against quota errors: if `localStorage` is full, drop the oldest entries and warn once.
 
 ---
@@ -181,7 +181,7 @@ store/
 - [ ] A grep for `fetch(` finds no host other than `openrouter.ai`.
 - [ ] Deep-linking to `/compare` and hard-refreshing works on a plain static host.
 - [ ] With no key set, both tools are blocked with a clear call to action; with an invalid key, the error names the problem.
-- [ ] `/generate` produces a structured prompt, streams it, and "Send to Comparison" carries it over intact.
+- [ ] `/generate` produces a structured prompt, streams it, and "Test in compare models" carries it over intact.
 - [ ] `/compare` runs 4 different models at once, all streaming simultaneously, and shows latency + token + estimated cost for each.
 - [ ] Killing one model's request leaves the others untouched.
 - [ ] No hydration mismatch warnings in the console on first load.

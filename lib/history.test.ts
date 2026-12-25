@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   HISTORY_LIMIT,
   addEntry,
+  entryPreview,
+  entryService,
+  loadHistory,
   recordEntry,
   writeWithQuotaRetry,
 } from "./history";
@@ -81,6 +84,39 @@ describe("writeWithQuotaRetry", () => {
   });
 });
 
+describe("entryService", () => {
+  const href = (change: Partial<HistoryEntry>) =>
+    entryService({ ...entry("a", 1), ...change })?.href;
+
+  it("finds the page that made the run", () => {
+    expect(href({ tool: "generate" })).toBe("/generate");
+    expect(href({ tool: "debate" })).toBe("/agents/debate");
+    expect(href({ tool: "prompted", inputs: { slug: "fun-fact" } })).toBe(
+      "/prompted/fun-fact",
+    );
+  });
+
+  it("has no page for a service that no longer exists", () => {
+    expect(href({ tool: "prompted", inputs: { slug: "gone" } })).toBe(
+      undefined,
+    );
+  });
+});
+
+describe("entryPreview", () => {
+  const preview = (inputs: Record<string, unknown>) =>
+    entryPreview({ ...entry("a", 1), inputs });
+
+  it("uses whichever input the service has, on one line", () => {
+    expect(preview({ userPrompt: "a\n  b" })).toBe("a b");
+    expect(preview({ variants: [{ id: 1, text: "first" }] })).toBe("first");
+    expect(preview({ resume: "", resumeFile: { filename: "cv.pdf" } })).toBe(
+      "cv.pdf",
+    );
+    expect(preview({})).toBe("(empty)");
+  });
+});
+
 describe("recordEntry", () => {
   beforeEach(() => {
     vi.resetModules();
@@ -90,6 +126,25 @@ describe("recordEntry", () => {
   it("does not ask the caller to warn while there is room", () => {
     expect(recordEntry(entry("a", 1)).shouldWarn).toBe(false);
     expect(recordEntry(entry("b", 2)).shouldWarn).toBe(false);
+  });
+
+  it("keeps the saved runs when a new one is too big to store", () => {
+    recordEntry(entry("a", 1));
+    const real = Storage.prototype.setItem;
+    const setItem = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (value.length > 200) {
+          throw new DOMException("full", "QuotaExceededError");
+        }
+        real.call(this, key, value);
+      });
+    try {
+      recordEntry({ ...entry("b", 2), outputs: { text: "x".repeat(400) } });
+      expect(loadHistory().map((e) => e.id)).toEqual(["a"]);
+    } finally {
+      setItem.mockRestore();
+    }
   });
 
   it("asks the caller to warn only the first time entries are shed", async () => {

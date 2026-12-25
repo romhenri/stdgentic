@@ -1,27 +1,55 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { Play, Square } from "lucide-react";
+import { useState } from "react";
+import { Play, Plus, Square } from "lucide-react";
+import { RunExportMenu } from "@/components/export-menu";
 import { KeyGate } from "@/components/key-gate";
-import { RenderableText } from "@/components/markdown";
 import { ModelPicker } from "@/components/model-picker";
 import { VerbosityPicker } from "@/components/verbosity-picker";
 import { withVerbosity, type VerbosityId } from "@/lib/verbosity";
 import { PromptTextarea } from "@/components/prompt-textarea";
+import { SystemPromptField } from "@/components/system-prompt-field";
+import { ResponseColumn } from "@/components/response-column";
+import { SyncScrollToggle, useSyncScroll } from "@/components/sync-scroll";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PAGE_CONTAINER } from "@/lib/layout";
-import { streamChatCompletion } from "@/lib/openrouter/client";
-import { OpenRouterError } from "@/lib/openrouter/types";
-import { overlap, parseTemperatures } from "@/lib/temperature";
-import { useAppStore } from "@/store/app-store";
+import { useReopened, useRunHistory } from "@/lib/run-history";
+import {
+  oneModelToSaved,
+  savedColumns,
+  savedVerbosity,
+  str,
+} from "@/lib/saved-runs";
+import { isBridgeModel } from "@/lib/openrouter/client";
+import { useModelCatalog } from "@/lib/openrouter/models";
+import type { ChatMessage } from "@/lib/openrouter/types";
+import {
+  MAX_TEMPERATURES,
+  overlap,
+  parseTemperatures,
+} from "@/lib/temperature";
+import { useModelRuns, type ColumnRun } from "@/lib/use-model-runs";
+import { useAppStore, useDefaultModels } from "@/store/app-store";
 
-interface Sample {
-  temperature: number;
-  text: string;
-  running: boolean;
-  error: string | null;
+interface SweepRequest {
+  model: string;
+  messages: ChatMessage[];
+}
+
+/** Column key per temperature; the hook keys runs by it. */
+const key = (temperature: number) => String(temperature);
+
+const isActive = (run: ColumnRun) =>
+  run.status === "queued" || run.status === "streaming";
+
+/** How close a result is to the first one, once both have finished. */
+function overlapNote(run: ColumnRun, base: ColumnRun): string | undefined {
+  if (run === base || isActive(run) || isActive(base)) return undefined;
+  if (!run.text || !base.text) return undefined;
+  const share = Math.round(overlap(base.text, run.text) * 100);
+  return `${share}% word overlap with T = ${base.modelId}`;
 }
 
 export default function TemperaturePage() {
@@ -33,81 +61,84 @@ export default function TemperaturePage() {
 }
 
 function Temperature() {
-  const apiKey = useAppStore((s) => s.apiKey);
-  const favorites = useAppStore((s) => s.favorites);
+  const apiKey = useAppStore((s) => s.apiKey ?? "");
+  const defaultModels = useDefaultModels();
+  const { byId } = useModelCatalog();
+  const reopened = useReopened("temperature");
+  const saved = reopened?.inputs;
+  const { runs, busy, start, add, rerun, cancel, cancelAll, remove } =
+    useModelRuns(savedColumns(reopened));
+  const history = useRunHistory({
+    tool: "temperature",
+    reopened,
+    results: runs,
+    settled: runs.length > 0 && !busy,
+    toSaved: oneModelToSaved,
+  });
 
-  const [prompt, setPrompt] = useState("");
-  const [verbosity, setVerbosity] = useState<VerbosityId | null>(null);
+  const [systemPrompt, setSystemPrompt] = useState(str(saved?.systemPrompt));
+  const [prompt, setPrompt] = useState(str(saved?.prompt));
+  const [verbosity, setVerbosity] = useState<VerbosityId | null>(() =>
+    savedVerbosity(saved?.verbosity),
+  );
 
-  const [model, setModel] = useState<string | null>(favorites[0] ?? null);
-  const [raw, setRaw] = useState("0, 0.7, 1.4");
-  const [samples, setSamples] = useState<Sample[]>([]);
-  const controller = useRef<AbortController | null>(null);
+  const [model, setModel] = useState<string | null>(
+    (str(saved?.model) || defaultModels[0]) ?? null,
+  );
+  const [raw, setRaw] = useState(() =>
+    reopened ? runs.map((r) => r.modelId).join(", ") : "0, 0.7, 1.4",
+  );
+  /** What the results on screen ran with, so a rerun ignores later edits. */
+  const [request, setRequest] = useState<SweepRequest | null>(() =>
+    reopened && model ? buildRequest(model) : null,
+  );
 
-  // Leaving the page must not leave streams billing against the user's key.
-  useEffect(() => () => controller.current?.abort(), []);
+  const syncScroll = useSyncScroll();
 
   const temperatures = parseTemperatures(raw);
-  const busy = samples.some((sample) => sample.running);
   const canRun =
     prompt.trim() !== "" && model !== null && temperatures.length > 0;
+  /** Temperatures typed since the run, which have no result on screen yet. */
+  const added = temperatures.filter(
+    (t) => !runs.some((r) => r.modelId === key(t)),
+  );
+  const tooMany = runs.length + added.length > MAX_TEMPERATURES;
 
-  function patch(index: number, change: (sample: Sample) => Partial<Sample>) {
-    setSamples((prev) =>
-      prev.map((s, i) => (i === index ? { ...s, ...change(s) } : s)),
-    );
+  function requestFor(temperature: string, shared: SweepRequest) {
+    return { apiKey, ...shared, temperature: Number(temperature) };
   }
 
-  async function sample(
-    index: number,
-    temperature: number,
-    signal: AbortSignal,
-  ) {
-    try {
-      await streamChatCompletion({
-        apiKey: apiKey!,
-        model: model!,
-        messages: withVerbosity([{ role: "user", content: prompt }], verbosity),
-        temperature,
-        signal,
-        onDelta: (delta) => patch(index, (s) => ({ text: s.text + delta })),
-      });
-      patch(index, () => ({ running: false }));
-    } catch (error) {
-      const aborted =
-        error instanceof OpenRouterError && error.kind === "aborted";
-      patch(index, () => ({
-        running: false,
-        error: aborted
-          ? "Cancelled."
-          : error instanceof Error
-            ? error.message
-            : String(error),
-      }));
+  function buildRequest(modelId: string): SweepRequest {
+    const messages: ChatMessage[] = [];
+    if (systemPrompt.trim()) {
+      messages.push({ role: "system", content: systemPrompt });
     }
+    messages.push({ role: "user", content: prompt });
+    return { model: modelId, messages: withVerbosity(messages, verbosity) };
   }
 
   function run() {
-    if (!canRun || !apiKey) return;
-    controller.current?.abort();
-    const abort = new AbortController();
-    controller.current = abort;
-    setSamples(
-      temperatures.map((temperature) => ({
-        temperature,
-        text: "",
-        running: true,
-        error: null,
-      })),
-    );
-    temperatures.forEach((t, i) => void sample(i, t, abort.signal));
+    if (!canRun || model === null) return;
+    const next = buildRequest(model);
+    history.begin({ systemPrompt, prompt, model, verbosity });
+    setRequest(next);
+    start(temperatures.map(key), (k) => requestFor(k, next));
   }
 
-  const base = samples[0];
+  /** Runs only the new temperatures, on the request the others ran with. */
+  function addRuns() {
+    if (!request || added.length === 0 || tooMany) return;
+    for (const t of added) add(key(t), requestFor(key(t), request));
+  }
 
   return (
     <main className={`flex-1 space-y-4 py-6 ${PAGE_CONTAINER}`}>
       <div className="space-y-3 rounded-xl border p-4">
+        <SystemPromptField
+          value={systemPrompt}
+          onChange={setSystemPrompt}
+          onSubmit={run}
+        />
         <PromptTextarea
           label="Prompt"
           required
@@ -139,6 +170,13 @@ function Temperature() {
           </div>
         </div>
 
+        {model && isBridgeModel(model) && (
+          <p className="text-xs text-amber-400">
+            Claude Code models ignore temperature, so every result runs at the
+            same setting. Pick an OpenRouter model for a real sweep.
+          </p>
+        )}
+
         <VerbosityPicker
           service="temperature"
           value={verbosity}
@@ -149,44 +187,61 @@ function Temperature() {
           <Button onClick={run} disabled={!canRun || busy}>
             <Play /> Sweep
           </Button>
-          {busy && (
+          {runs.length > 0 && (
             <Button
               variant="outline"
-              onClick={() => controller.current?.abort()}
+              onClick={addRuns}
+              disabled={added.length === 0 || tooMany}
             >
+              <Plus /> Add new run
+            </Button>
+          )}
+          {busy && (
+            <Button variant="outline" onClick={cancelAll}>
               <Square /> Cancel all
             </Button>
           )}
+          {runs.length > 0 && (
+            <RunExportMenu getRun={history.current} disabled={busy} />
+          )}
+          {runs.length > 1 && <SyncScrollToggle {...syncScroll.toggle} />}
         </div>
+        {runs.length > 0 && (
+          <p className="text-muted-foreground text-xs">
+            {tooMany
+              ? `Up to ${MAX_TEMPERATURES} results fit on screen. Sweep again to start over.`
+              : added.length > 0
+                ? `Add new run will add T = ${added.join(", ")}, with the same model and prompts as the results below.`
+                : "To add a run, type another temperature above."}
+          </p>
+        )}
       </div>
 
-      {samples.length === 0 ? (
+      {runs.length === 0 ? (
         <div className="text-muted-foreground rounded-xl border border-dashed p-10 text-center text-sm">
           Pick a model and a few temperatures, and see how far the answer drifts
           as randomness goes up.
         </div>
       ) : (
         <div className="grid gap-3 sm:grid-flow-col sm:auto-cols-[minmax(21rem,1fr)] sm:overflow-x-auto sm:pb-2">
-          {samples.map((s, i) => (
-            <section
-              key={s.temperature}
-              className="space-y-2 rounded-xl border p-3"
-            >
-              <div className="flex items-baseline gap-2">
-                <h2 className="font-mono text-sm">T = {s.temperature}</h2>
-                {i > 0 && !s.running && base && !base.running && s.text && (
-                  <span className="text-muted-foreground ml-auto text-xs">
-                    {Math.round(overlap(base.text, s.text) * 100)}% word overlap
-                    with T = {base.temperature}
-                  </span>
-                )}
-              </div>
-              <RenderableText
-                text={s.text}
-                placeholder={s.running ? "…" : ""}
-              />
-              {s.error && <p className="text-sm text-red-500">{s.error}</p>}
-            </section>
+          {runs.map((columnRun) => (
+            <ResponseColumn
+              key={columnRun.modelId}
+              run={columnRun}
+              model={request ? byId.get(request.model) : undefined}
+              label={`T = ${columnRun.modelId}`}
+              note={overlapNote(columnRun, runs[0])}
+              onRerun={() => {
+                if (!request || isActive(columnRun)) return;
+                rerun(
+                  columnRun.modelId,
+                  requestFor(columnRun.modelId, request),
+                );
+              }}
+              onCancel={() => cancel(columnRun.modelId)}
+              onRemove={() => remove(columnRun.modelId)}
+              {...syncScroll.column}
+            />
           ))}
         </div>
       )}

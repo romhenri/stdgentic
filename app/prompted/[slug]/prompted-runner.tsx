@@ -2,26 +2,41 @@
 
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Play, Square } from "lucide-react";
+import { RunExportMenu } from "@/components/export-menu";
 import { KeyGate } from "@/components/key-gate";
+import { LanguageField } from "@/components/language-field";
 import { ModelPicker } from "@/components/model-picker";
 import { Markdown, MarkdownToggle } from "@/components/markdown";
 import { VerbosityPicker } from "@/components/verbosity-picker";
 import { PromptTextarea } from "@/components/prompt-textarea";
-import { CopyButton } from "@/components/response-column";
+import { CopyButton } from "@/components/copy-button";
+import { RunMetrics } from "@/components/run-metrics";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import { measureCompletion, type CallMetrics } from "@/lib/call-metrics";
+import type { HistoryEntry } from "@/lib/history";
+import { saveRun, useReopened } from "@/lib/run-history";
+import {
+  savedCalls,
+  savedLanguage,
+  savedVerbosity,
+  str,
+} from "@/lib/saved-runs";
 import { PAGE_CONTAINER } from "@/lib/layout";
-import { streamChatCompletion } from "@/lib/openrouter/client";
+import { useModelCatalog } from "@/lib/openrouter/models";
 import { OpenRouterError } from "@/lib/openrouter/types";
+import { inLanguage } from "@/lib/prompted";
 import { withVerbosity, type VerbosityId } from "@/lib/verbosity";
-import { DEFAULT_GENERATOR_MODEL, useAppStore } from "@/store/app-store";
+import { defaultGeneratorModel, useAppStore } from "@/store/app-store";
 
 interface Props {
+  slug: string;
   title: string;
   description: string;
   systemPrompt: string;
   inputLabel: string;
   inputPlaceholder: string;
+  translates?: boolean;
 }
 
 export function PromptedRunner(props: Props) {
@@ -33,21 +48,39 @@ export function PromptedRunner(props: Props) {
 }
 
 function Runner({
+  slug,
   title,
   description,
   systemPrompt,
   inputLabel,
   inputPlaceholder,
+  translates = false,
 }: Props) {
-  const apiKey = useAppStore((s) => s.apiKey);
-  const [input, setInput] = useState("");
-  const [model, setModel] = useState<string | null>(DEFAULT_GENERATOR_MODEL);
-  const [output, setOutput] = useState("");
-  const [verbosity, setVerbosity] = useState<VerbosityId | null>(null);
-  const [rendered, setRendered] = useState(false);
+  const apiKey = useAppStore((s) => s.apiKey ?? "");
+  const { byId } = useModelCatalog();
+  const reopened = useReopened("prompted");
+  const saved = reopened?.inputs;
+  const [input, setInput] = useState(str(saved?.input));
+  const [model, setModel] = useState<string | null>(
+    str(saved?.model) || defaultGeneratorModel(),
+  );
+  const [output, setOutput] = useState(str(reopened?.outputs.text));
+  const [verbosity, setVerbosity] = useState<VerbosityId | null>(() =>
+    savedVerbosity(saved?.verbosity),
+  );
+  /** Empty means the language of the input, so a translation needs one. */
+  const [language, setLanguage] = useState(() => savedLanguage(saved));
+  const [rendered, setRendered] = useState(true);
   const [running, setRunning] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(
+    str(reopened?.outputs.error) || null,
+  );
 
+  const [calls, setCalls] = useState<CallMetrics[]>(() =>
+    savedCalls(reopened?.metrics.calls),
+  );
+  /** The finished run on screen, as history saved it, for export. */
+  const [ran, setRan] = useState<HistoryEntry | null>(reopened);
   const controller = useRef<AbortController | null>(null);
   const buffer = useRef("");
   const frame = useRef<number | null>(null);
@@ -60,10 +93,14 @@ function Runner({
     };
   }, []);
 
-  const canRun = input.trim() !== "" && model !== null && !running;
+  const canRun =
+    input.trim() !== "" &&
+    model !== null &&
+    (!translates || language.trim() !== "") &&
+    !running;
 
   async function run() {
-    if (!canRun || !apiKey || !model) return;
+    if (!canRun || !model) return;
 
     controller.current?.abort();
     const abort = new AbortController();
@@ -72,28 +109,36 @@ function Runner({
     setRunning(true);
     setError(null);
     setOutput("");
+    setRan(null);
+    setCalls([]);
     buffer.current = "";
+    const createdAt = Date.now();
+    let failure: string | null = null;
+    const measured: CallMetrics[] = [];
 
     try {
-      await streamChatCompletion({
-        apiKey,
-        model,
-        signal: abort.signal,
-        messages: withVerbosity(
-          [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: input },
-          ],
-          verbosity,
-        ),
-        onDelta: (text) => {
-          buffer.current += text;
-          frame.current ??= requestAnimationFrame(() => {
-            frame.current = null;
-            setOutput(buffer.current);
-          });
+      await measureCompletion(
+        {
+          apiKey,
+          model,
+          signal: abort.signal,
+          messages: withVerbosity(
+            [
+              { role: "system", content: inLanguage(systemPrompt, language) },
+              { role: "user", content: input },
+            ],
+            verbosity,
+          ),
+          onDelta: (text) => {
+            buffer.current += text;
+            frame.current ??= requestAnimationFrame(() => {
+              frame.current = null;
+              setOutput(buffer.current);
+            });
+          },
         },
-      });
+        (call) => measured.push(call),
+      );
       if (frame.current !== null) {
         cancelAnimationFrame(frame.current);
         frame.current = null;
@@ -104,9 +149,26 @@ function Runner({
         cause instanceof OpenRouterError
           ? cause
           : new OpenRouterError("unknown", String(cause));
-      if (openRouterError.kind !== "aborted") setError(openRouterError.message);
+      if (openRouterError.kind !== "aborted") {
+        failure = openRouterError.message;
+        setError(failure);
+      }
     } finally {
       setRunning(false);
+      setCalls(measured);
+      if (buffer.current || failure) {
+        setRan(
+          saveRun({
+            id: crypto.randomUUID(),
+            tool: "prompted",
+            createdAt,
+            inputs: { slug, input, model, language, verbosity },
+            outputs: { text: buffer.current, error: failure },
+            models: [model],
+            metrics: { calls: measured },
+          }),
+        );
+      }
     }
   }
 
@@ -141,8 +203,18 @@ function Runner({
           />
         </div>
 
+        <LanguageField
+          value={language}
+          onChange={setLanguage}
+          {...(translates && {
+            label: "Translate to",
+            placeholder: "Pick or type a language",
+            required: true,
+          })}
+        />
+
         <VerbosityPicker
-          service="prompted"
+          service={translates ? "translate" : "prompted"}
           value={verbosity}
           onChange={setVerbosity}
         />
@@ -172,6 +244,7 @@ function Runner({
                 onToggle={() => setRendered((value) => !value)}
               />
               <CopyButton text={output} label="Copy result" />
+              {ran && <RunExportMenu getRun={() => ran} compact />}
             </>
           )}
         </header>
@@ -195,6 +268,11 @@ function Runner({
             </p>
           )}
         </div>
+        <RunMetrics
+          calls={calls}
+          byId={byId}
+          className="border-t px-4 py-2.5"
+        />
       </section>
     </main>
   );

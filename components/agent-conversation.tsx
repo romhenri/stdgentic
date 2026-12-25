@@ -2,12 +2,15 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Play, Plus, Square, X } from "lucide-react";
+import { RunExportMenu } from "@/components/export-menu";
 import { KeyGate } from "@/components/key-gate";
+import { LanguageField } from "@/components/language-field";
 import { RenderableText } from "@/components/markdown";
 import { ModelPicker } from "@/components/model-picker";
 import { VerbosityPicker } from "@/components/verbosity-picker";
 import { withVerbosity, type VerbosityId } from "@/lib/verbosity";
 import { PromptTextarea } from "@/components/prompt-textarea";
+import { RunMetrics, StepMetrics } from "@/components/run-metrics";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -24,11 +27,25 @@ import {
   type Participant,
   type Turn,
 } from "@/lib/agents";
+import { measureCompletion, type CallMetrics } from "@/lib/call-metrics";
+import { isLocalApp } from "@/lib/default-models";
+import type { HistoryEntry } from "@/lib/history";
+import { withLanguage } from "@/lib/languages";
+import { saveRun, useReopened } from "@/lib/run-history";
+import {
+  num,
+  savedCalls,
+  savedLanguage,
+  savedPeople,
+  savedTurns,
+  savedVerbosity,
+  str,
+} from "@/lib/saved-runs";
 import { PAGE_CONTAINER } from "@/lib/layout";
-import { streamChatCompletion } from "@/lib/openrouter/client";
-import { OpenRouterError } from "@/lib/openrouter/types";
+import { useModelCatalog } from "@/lib/openrouter/models";
+import { OpenRouterError, type OpenRouterModel } from "@/lib/openrouter/types";
 import { cn } from "@/lib/utils";
-import { useAppStore } from "@/store/app-store";
+import { useAppStore, useDefaultModels } from "@/store/app-store";
 
 const MAX_ROUNDS = 8;
 
@@ -41,25 +58,51 @@ export function AgentConversation({ mode }: { mode: AgentModeId }) {
 }
 
 function Conversation({ mode }: { mode: AgentMode }) {
-  const apiKey = useAppStore((s) => s.apiKey);
-  const favorites = useAppStore((s) => s.favorites);
+  const apiKey = useAppStore((s) => s.apiKey ?? "");
+  const defaultModels = useDefaultModels();
+  const { byId } = useModelCatalog();
 
-  const [topic, setTopic] = useState("");
-  const [verbosity, setVerbosity] = useState<VerbosityId | null>(null);
-  const [rounds, setRounds] = useState(3);
+  const reopened = useReopened(mode.id);
+  const saved = reopened?.inputs;
+
+  const [topic, setTopic] = useState(str(saved?.topic));
+  const [verbosity, setVerbosity] = useState<VerbosityId | null>(() =>
+    savedVerbosity(saved?.verbosity),
+  );
+  const [language, setLanguage] = useState(() => savedLanguage(saved));
+  const [rounds, setRounds] = useState(num(saved?.rounds, 3));
   const [people, setPeople] = useState<Participant[]>(() =>
-    mode.roles.map((role, i) => ({ modelId: favorites[i] ?? null, role })),
+    reopened
+      ? savedPeople(reopened)
+      : mode.roles.map((role, i) => ({
+          modelId: defaultModels[i] ?? null,
+          role,
+        })),
   );
   const [judgeModel, setJudgeModel] = useState<string | null>(
-    favorites[mode.roles.length] ?? favorites[0] ?? null,
+    reopened
+      ? str(saved?.judgeModel) || null
+      : (defaultModels[mode.roles.length] ?? defaultModels[0] ?? null),
   );
-  const [turns, setTurns] = useState<Turn[]>([]);
-  const [verdictRaw, setVerdictRaw] = useState<string | null>(null);
+  const [turns, setTurns] = useState<Turn[]>(() => savedTurns(reopened));
+  const [verdictRaw, setVerdictRaw] = useState<string | null>(
+    str(reopened?.outputs.verdict) || null,
+  );
+  /** Every call of the talk, the verdict included, for the total. */
+  const [calls, setCalls] = useState<CallMetrics[]>(() =>
+    savedCalls(reopened?.metrics.calls),
+  );
   const [running, setRunning] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(
+    str(reopened?.outputs.error) || null,
+  );
+  /** The finished run on screen, as history saved it, for export. */
+  const [ran, setRan] = useState<HistoryEntry | null>(reopened);
   const controller = useRef<AbortController | null>(null);
   /** Finished turns only, so "+1 round" never builds on a half-streamed one. */
-  const spoken = useRef<Turn[]>([]);
+  const spoken = useRef<Turn[]>(turns);
+  /** The history entry of the talk on screen, which "+1 round" updates. */
+  const entry = useRef<{ id: string; createdAt: number } | null>(reopened);
 
   // Leaving the page must not leave a conversation billing against the key.
   useEffect(() => () => controller.current?.abort(), []);
@@ -75,13 +118,26 @@ function Conversation({ mode }: { mode: AgentMode }) {
 
   /** Starts fresh, or with `more` set, adds that many rounds to the last talk. */
   async function run(more?: number) {
-    if (!canRun || !apiKey) return;
+    if (!canRun) return;
     controller.current?.abort();
     const abort = new AbortController();
     controller.current = abort;
+    if (!more || !entry.current) {
+      entry.current = { id: crypto.randomUUID(), createdAt: Date.now() };
+    }
+    const { id, createdAt } = entry.current;
+    let verdict: string | null = null;
+    let failure: string | null = null;
     const transcript: Turn[] = more ? [...spoken.current] : [];
     spoken.current = transcript;
+    const spent: CallMetrics[] = more ? [...calls] : [];
+    const record = (call: CallMetrics) => {
+      spent.push(call);
+      setCalls([...spent]);
+    };
+    setCalls(spent);
     setTurns(transcript);
+    setRan(null);
     setVerdictRaw(null);
     setError(null);
     setRunning(true);
@@ -94,45 +150,83 @@ function Conversation({ mode }: { mode: AgentMode }) {
       )) {
         const turn: Turn = { speaker, text: "" };
         setTurns([...transcript, turn]);
-        await streamChatCompletion({
-          apiKey,
-          model: people[speaker].modelId!,
-          messages: withVerbosity(
-            buildTurnMessages(topic, people, transcript, speaker, mode.format),
-            verbosity,
-          ),
-          signal: abort.signal,
-          onDelta: (delta) => {
-            turn.text += delta;
+        await measureCompletion(
+          {
+            apiKey,
+            model: people[speaker].modelId!,
+            messages: withVerbosity(
+              withLanguage(
+                buildTurnMessages(
+                  topic,
+                  people,
+                  transcript,
+                  speaker,
+                  mode.format,
+                ),
+                language,
+              ),
+              verbosity,
+            ),
+            signal: abort.signal,
+            onDelta: (delta) => {
+              turn.text += delta;
+              setTurns([...transcript, { ...turn }]);
+            },
+          },
+          (call) => {
+            turn.calls = [call];
+            record(call);
             setTurns([...transcript, { ...turn }]);
           },
-        });
+        );
         transcript.push(turn);
       }
       if (judged) {
         let raw = "";
         setVerdictRaw(raw);
-        await streamChatCompletion({
-          apiKey,
-          model: judgeModel,
-          messages: buildVerdictMessages(topic, people, transcript),
-          signal: abort.signal,
-          onDelta: (delta) => {
-            raw += delta;
-            setVerdictRaw(raw);
+        await measureCompletion(
+          {
+            apiKey,
+            model: judgeModel,
+            messages: withLanguage(
+              buildVerdictMessages(topic, people, transcript),
+              language,
+            ),
+            signal: abort.signal,
+            onDelta: (delta) => {
+              raw += delta;
+              setVerdictRaw(raw);
+            },
           },
-        });
+          record,
+        );
+        verdict = raw;
       }
     } catch (e) {
       if (!(e instanceof OpenRouterError && e.kind === "aborted")) {
-        setError(e instanceof Error ? e.message : String(e));
+        failure = e instanceof Error ? e.message : String(e);
+        setError(failure);
       }
     } finally {
       setRunning(false);
+      if (transcript.length > 0 || failure) {
+        const cast = people.map((person) => person.modelId!);
+        setRan(
+          saveRun({
+            id,
+            tool: mode.id,
+            createdAt,
+            inputs: { topic, people, rounds, language, verbosity, judgeModel },
+            outputs: { turns: transcript, verdict, error: failure },
+            models: [...new Set(judged ? [...cast, judgeModel] : cast)],
+            metrics: { calls: spent },
+          }),
+        );
+      }
     }
   }
 
-  const calls = people.length * rounds + (judged ? 1 : 0);
+  const plannedCalls = people.length * rounds + (judged ? 1 : 0);
   const fixedCast = mode.minAgents === mode.maxAgents;
 
   return (
@@ -219,13 +313,19 @@ function Conversation({ mode }: { mode: AgentMode }) {
               onClick={() =>
                 setPeople((prev) => [
                   ...prev,
-                  { modelId: null, role: mode.roles.at(-1) ?? "" },
+                  {
+                    modelId: isLocalApp()
+                      ? (defaultModels[prev.length] ?? defaultModels[0])
+                      : null,
+                    role: mode.roles.at(-1) ?? "",
+                  },
                 ])
               }
             >
               <Plus /> Add agent
             </Button>
           )}
+          <LanguageField value={language} onChange={setLanguage} />
           <div className="space-y-1.5">
             <Label htmlFor="rounds">Rounds</Label>
             <Input
@@ -246,7 +346,8 @@ function Conversation({ mode }: { mode: AgentMode }) {
             />
           </div>
           <p className="text-muted-foreground pb-2 text-xs">
-            {calls} model calls, each with a longer transcript than the last.
+            {plannedCalls} model calls, each with a longer transcript than the
+            last.
           </p>
         </div>
 
@@ -278,7 +379,9 @@ function Conversation({ mode }: { mode: AgentMode }) {
               <Square /> Stop
             </Button>
           )}
+          {ran && <RunExportMenu getRun={() => ran} />}
         </div>
+        <RunMetrics calls={calls} byId={byId} className="border-t pt-3" />
       </div>
 
       {turns.length === 0 ? (
@@ -286,13 +389,14 @@ function Conversation({ mode }: { mode: AgentMode }) {
           Give them a topic and let them talk.
         </div>
       ) : mode.id === "brainstorm" ? (
-        <IdeaBoard turns={turns} people={people} />
+        <IdeaBoard turns={turns} people={people} byId={byId} />
       ) : mode.id === "interview" ? (
-        <InterviewLog turns={turns} people={people} />
+        <InterviewLog turns={turns} people={people} byId={byId} />
       ) : (
         <Transcript
           turns={turns}
           people={people}
+          byId={byId}
           hideRoles={mode.hideRoleLabels}
         />
       )}
@@ -312,11 +416,13 @@ function Conversation({ mode }: { mode: AgentMode }) {
 interface ViewProps {
   turns: Turn[];
   people: Participant[];
+  byId: Map<string, OpenRouterModel>;
 }
 
 function Transcript({
   turns,
   people,
+  byId,
   hideRoles,
 }: ViewProps & { hideRoles?: boolean }) {
   return (
@@ -334,6 +440,7 @@ function Transcript({
             </span>
           </div>
           <RenderableText text={turn.text} placeholder="…" />
+          <StepMetrics calls={turn.calls ?? []} byId={byId} className="mt-1" />
         </li>
       ))}
     </ul>
@@ -341,7 +448,7 @@ function Transcript({
 }
 
 /** Each turn is one idea, so they read as cards on a board. */
-function IdeaBoard({ turns, people }: ViewProps) {
+function IdeaBoard({ turns, people, byId }: ViewProps) {
   return (
     <ol className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
       {turns.map((turn, i) => {
@@ -355,12 +462,17 @@ function IdeaBoard({ turns, people }: ViewProps) {
               <h3 className="text-sm font-semibold">{idea.title || "…"}</h3>
             </div>
             <div className="text-muted-foreground mt-2 flex-1 text-[13px]">
-              <RenderableText text={idea.body} placeholder="" />
+              <RenderableText text={idea.body} copyText={turn.text} />
             </div>
             <div className="text-muted-foreground/70 mt-3 truncate border-t pt-2 text-[11px]">
               {speakerLabel(people, turn.speaker)} ·{" "}
               {people[turn.speaker]?.modelId}
             </div>
+            <StepMetrics
+              calls={turn.calls ?? []}
+              byId={byId}
+              className="mt-1"
+            />
           </li>
         );
       })}
@@ -369,14 +481,21 @@ function IdeaBoard({ turns, people }: ViewProps) {
 }
 
 /** Questions as headings and answers under them, like a printed interview. */
-function InterviewLog({ turns, people }: ViewProps) {
+function InterviewLog({ turns, people, byId }: ViewProps) {
   return (
     <ol className="space-y-4">
       {turns.map((turn, i) =>
         turn.speaker === 0 ? (
           <li key={i} className="flex gap-3 text-sm font-semibold">
             <span className="text-primary">Q</span>
-            <RenderableText text={turn.text} placeholder="…" />
+            <div className="min-w-0">
+              <RenderableText text={turn.text} placeholder="…" />
+              <StepMetrics
+                calls={turn.calls ?? []}
+                byId={byId}
+                className="mt-1 font-normal"
+              />
+            </div>
           </li>
         ) : (
           <li key={i} className="flex gap-3 border-l pl-3 text-sm">
@@ -386,6 +505,11 @@ function InterviewLog({ turns, people }: ViewProps) {
               <div className="text-muted-foreground/70 mt-1 text-[11px]">
                 {people[turn.speaker]?.modelId}
               </div>
+              <StepMetrics
+                calls={turn.calls ?? []}
+                byId={byId}
+                className="mt-1"
+              />
             </div>
           </li>
         ),

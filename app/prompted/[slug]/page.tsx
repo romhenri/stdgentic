@@ -20,11 +20,13 @@ export default async function PromptedServicePage({
   // Only plain strings cross into the client component; the icon does not.
   return (
     <PromptedRunner
+      slug={service.slug}
       title={service.title}
       description={service.description}
       systemPrompt={service.systemPrompt}
       inputLabel={service.inputLabel}
       inputPlaceholder={service.inputPlaceholder}
+      translates={service.translates}
     />
   );
 }

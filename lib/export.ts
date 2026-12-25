@@ -11,9 +11,9 @@ export interface ComparisonExport {
   byId: Map<string, OpenRouterModel>;
 }
 
-function metricsLine(
+export function metricsLine(
   run: ColumnRun,
-  byId: Map<string, OpenRouterModel>,
+  model: OpenRouterModel | undefined,
 ): string {
   const parts = [
     run.ttftMs === null ? null : `first token ${Math.round(run.ttftMs)}ms`,
@@ -21,9 +21,7 @@ function metricsLine(
     run.usage
       ? `${run.usage.prompt_tokens} prompt / ${run.usage.completion_tokens} completion tokens`
       : null,
-    run.usage
-      ? `${formatUsd(estimateCost(byId.get(run.modelId), run.usage))} estimated`
-      : null,
+    run.usage ? `${formatUsd(estimateCost(model, run.usage))} estimated` : null,
   ].filter((part): part is string => part !== null);
   return parts.length > 0 ? parts.join(" · ") : "no metrics recorded";
 }
@@ -47,12 +45,31 @@ export function toMarkdown(data: ComparisonExport): string {
     const model = data.byId.get(run.modelId);
     lines.push(`## ${model?.name ?? run.modelId}`, "");
     lines.push(`\`${run.modelId}\` · ${run.status}`, "");
-    lines.push(`_${metricsLine(run, data.byId)}_`, "");
+    lines.push(`_${metricsLine(run, model)}_`, "");
     if (run.error) lines.push(`> Error: ${run.error}`, "");
     if (run.text) lines.push(run.text, "");
   }
 
   return lines.join("\n");
+}
+
+export function resultToJson(
+  run: ColumnRun,
+  model: OpenRouterModel | undefined,
+) {
+  return {
+    modelId: run.modelId,
+    modelName: model?.name ?? null,
+    status: run.status,
+    output: run.text,
+    error: run.error,
+    metrics: {
+      timeToFirstTokenMs: run.ttftMs === null ? null : Math.round(run.ttftMs),
+      totalMs: run.totalMs === null ? null : Math.round(run.totalMs),
+      usage: run.usage,
+      estimatedCostUsd: estimateCost(model, run.usage ?? undefined),
+    },
+  };
 }
 
 export function toJson(data: ComparisonExport): string {
@@ -62,23 +79,9 @@ export function toJson(data: ComparisonExport): string {
       systemPrompt: data.systemPrompt,
       userPrompt: data.userPrompt,
       parameters: { temperature: data.temperature, max_tokens: data.maxTokens },
-      results: data.runs.map((run) => ({
-        modelId: run.modelId,
-        modelName: data.byId.get(run.modelId)?.name ?? null,
-        status: run.status,
-        output: run.text,
-        error: run.error,
-        metrics: {
-          timeToFirstTokenMs:
-            run.ttftMs === null ? null : Math.round(run.ttftMs),
-          totalMs: run.totalMs === null ? null : Math.round(run.totalMs),
-          usage: run.usage,
-          estimatedCostUsd: estimateCost(
-            data.byId.get(run.modelId),
-            run.usage ?? undefined,
-          ),
-        },
-      })),
+      results: data.runs.map((run) =>
+        resultToJson(run, data.byId.get(run.modelId)),
+      ),
     },
     null,
     2,

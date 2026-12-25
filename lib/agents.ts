@@ -3,6 +3,7 @@
  * one sees the topic and the whole transcript so far, so the reply it writes
  * answers what the others actually said.
  */
+import type { CallMetrics } from "./call-metrics";
 import type { ChatMessage } from "./openrouter/types";
 
 export interface Participant {
@@ -14,6 +15,8 @@ export interface Turn {
   /** Index into the participants list. */
   speaker: number;
   text: string;
+  /** What the call behind it took. */
+  calls?: CallMetrics[];
 }
 
 export type AgentModeId =

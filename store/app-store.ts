@@ -1,6 +1,13 @@
 "use client";
 
 import { create } from "zustand";
+import type { CallMetrics } from "@/lib/call-metrics";
+import {
+  LOCAL_DEFAULT_MODELS,
+  LOCAL_GENERATOR_MODEL,
+  isLocalApp,
+} from "@/lib/default-models";
+import type { HistoryEntry } from "@/lib/history";
 import {
   STORAGE_KEYS,
   readJson,
@@ -13,13 +20,10 @@ import {
 export type PromptStyle =
   "system prompt" | "user prompt" | "agent instructions";
 
-/** Prefilled state handed to /compare by the generator or by history. */
+/** Prefilled state handed to /compare by the generator. */
 export interface ComparePreset {
   systemPrompt?: string;
   userPrompt: string;
-  models?: string[];
-  temperature?: string;
-  maxTokens?: string;
 }
 
 /** Prefilled state handed to /generate by history. */
@@ -32,6 +36,8 @@ export interface GeneratePreset {
   targetModel?: string | null;
   generatorModel?: string;
   result?: string;
+  /** What the call that wrote the result took. */
+  calls?: CallMetrics[];
 }
 
 interface AppState {
@@ -46,6 +52,8 @@ interface AppState {
    */
   comparePreset: ComparePreset | null;
   generatePreset: GeneratePreset | null;
+  /** The run picked in history, handed to the service that made it. */
+  reopened: HistoryEntry | null;
   /** USD charged by OpenRouter since the app opened. In memory only. */
   sessionCost: number;
 
@@ -56,6 +64,7 @@ interface AppState {
   setSettingsOpen: (open: boolean) => void;
   setComparePreset: (preset: ComparePreset | null) => void;
   setGeneratePreset: (preset: GeneratePreset | null) => void;
+  setReopened: (entry: HistoryEntry | null) => void;
   addSessionCost: (usd: number) => void;
 }
 
@@ -70,7 +79,8 @@ export const DEFAULT_FAVORITES = [
 ];
 
 /** The generator's own default: a strong instruction follower. */
-export const DEFAULT_GENERATOR_MODEL = "anthropic/claude-sonnet-4.5";
+export const defaultGeneratorModel = () =>
+  isLocalApp() ? LOCAL_GENERATOR_MODEL : "anthropic/claude-sonnet-4.5";
 
 export const useAppStore = create<AppState>((set, get) => ({
   hydrated: false,
@@ -79,6 +89,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   settingsOpen: false,
   comparePreset: null,
   generatePreset: null,
+  reopened: null,
   sessionCost: 0,
 
   hydrate: () => {
@@ -109,5 +120,15 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setComparePreset: (comparePreset) => set({ comparePreset }),
   setGeneratePreset: (generatePreset) => set({ generatePreset }),
+  setReopened: (reopened) => set({ reopened }),
   addSessionCost: (usd) => set({ sessionCost: get().sessionCost + usd }),
 }));
+
+/**
+ * What a tool's pickers start on: subscription models when the app runs
+ * locally, whatever is starred, and the user's favorites when it is hosted.
+ */
+export function useDefaultModels(): string[] {
+  const favorites = useAppStore((s) => s.favorites);
+  return isLocalApp() ? LOCAL_DEFAULT_MODELS : favorites;
+}

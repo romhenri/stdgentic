@@ -1,8 +1,11 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { FileText, Play, RotateCw, Square, X } from "lucide-react";
+import { RunExportMenu } from "@/components/export-menu";
 import { KeyGate } from "@/components/key-gate";
+import { LanguageField } from "@/components/language-field";
+import { MissingFilesNote } from "@/components/missing-files-note";
 import { ModelPicker } from "@/components/model-picker";
 import { PromptTextarea } from "@/components/prompt-textarea";
 import { ResponseColumn } from "@/components/response-column";
@@ -14,10 +17,21 @@ import {
   parseVerdict,
   type ResumePdf,
 } from "@/lib/ats";
+import { withLanguage } from "@/lib/languages";
+import { useReopened, useRunHistory } from "@/lib/run-history";
+import {
+  columnsToSaved,
+  savedColumns,
+  savedDoc,
+  savedLanguage,
+  str,
+  strings,
+} from "@/lib/saved-runs";
 import { PAGE_CONTAINER } from "@/lib/layout";
 import { useModelCatalog } from "@/lib/openrouter/models";
 import { useModelRuns, type RunRequest } from "@/lib/use-model-runs";
-import { useAppStore } from "@/store/app-store";
+import { useAppStore, useDefaultModels } from "@/store/app-store";
+import { toast } from "sonner";
 
 const MIN_MODELS = 2;
 const MAX_MODELS = 6;
@@ -33,18 +47,32 @@ export default function AtsPage() {
 }
 
 function Ats() {
-  const apiKey = useAppStore((s) => s.apiKey);
-  const favorites = useAppStore((s) => s.favorites);
+  const apiKey = useAppStore((s) => s.apiKey ?? "");
+  const defaultModels = useDefaultModels();
   const { byId } = useModelCatalog();
+  const reopened = useReopened("ats");
+  const saved = reopened?.inputs;
   const { runs, busy, start, add, rerun, cancel, cancelAll, remove } =
-    useModelRuns();
+    useModelRuns(savedColumns(reopened));
+  const history = useRunHistory({
+    tool: "ats",
+    reopened,
+    results: runs,
+    settled: runs.length > 0 && !busy,
+    toSaved: columnsToSaved,
+  });
 
-  const [resume, setResume] = useState("");
-  const [job, setJob] = useState("");
+  const [resume, setResume] = useState(str(saved?.resume));
+  const [job, setJob] = useState(str(saved?.job));
+  const [language, setLanguage] = useState(() => savedLanguage(saved));
+  /** Files a reopened run used, until a new run replaces it. */
+  const [missing, setMissing] = useState<string[]>(() =>
+    strings([savedDoc(saved?.resumeFile).missing]),
+  );
   const [pdf, setPdf] = useState<ResumePdf | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [models, setModels] = useState<string[]>(() =>
-    favorites.slice(0, MIN_MODELS),
+    reopened ? strings(reopened.models) : defaultModels.slice(0, MIN_MODELS),
   );
   /**
    * The brief the columns on screen were graded against, captured when the
@@ -53,6 +81,13 @@ function Ats() {
    */
   const scored = useRef<RunRequest | null>(null);
 
+  // A reopened run goes on with the brief its saved inputs describe. Without
+  // its PDF there is no such brief, so it can only be read or run afresh.
+  useEffect(() => {
+    if (reopened && missing.length === 0) scored.current = buildRequest();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const canRun =
     (pdf !== null || resume.trim() !== "") &&
     models.length >= MIN_MODELS &&
@@ -60,10 +95,9 @@ function Ats() {
 
   /** Every model is graded on the identical brief, or the scores mean nothing. */
   function buildRequest() {
-    if (!apiKey) return null;
     return {
       apiKey,
-      messages: buildAtsMessages(resume, job, pdf),
+      messages: withLanguage(buildAtsMessages(resume, job, pdf), language),
       plugins: pdf ? PDF_PLUGINS : undefined,
       temperature: 0,
     };
@@ -86,6 +120,13 @@ function Ats() {
   function run() {
     const request = canRun ? buildRequest() : null;
     if (!request) return;
+    history.begin({
+      resume: pdf ? "" : resume,
+      job,
+      language,
+      resumeFile: pdf && { filename: pdf.filename },
+    });
+    setMissing([]);
     scored.current = request;
     start(models, request);
   }
@@ -94,9 +135,9 @@ function Ats() {
   function changeModels(next: string[]) {
     setModels(next);
     const request = scored.current;
-    if (runs.length === 0 || !request) return;
+    if (runs.length === 0) return;
     for (const modelId of next) {
-      if (!runs.some((run) => run.modelId === modelId)) {
+      if (request && !runs.some((run) => run.modelId === modelId)) {
         add(modelId, request);
       }
     }
@@ -165,6 +206,7 @@ function Ats() {
             />
           </label>
         )}
+        <MissingFilesNote files={missing} />
         {pdfError && <p className="text-sm text-red-500">{pdfError}</p>}
         <PromptTextarea
           label="Job description"
@@ -174,6 +216,7 @@ function Ats() {
           rows={4}
           placeholder="Optional. Paste the posting to score against it."
         />
+        <LanguageField value={language} onChange={setLanguage} />
 
         <div className="space-y-1.5">
           <ModelPicker
@@ -205,6 +248,9 @@ function Ats() {
                 <RotateCw /> Score again
               </Button>
             )
+          )}
+          {runs.length > 0 && (
+            <RunExportMenu getRun={history.current} disabled={busy} />
           )}
         </div>
       </div>
@@ -289,8 +335,11 @@ function Ats() {
                 run={columnRun}
                 model={byId.get(columnRun.modelId)}
                 onRerun={() => {
-                  const request = scored.current ?? buildRequest();
-                  if (request) rerun(columnRun.modelId, request);
+                  if (scored.current) {
+                    rerun(columnRun.modelId, scored.current);
+                  } else {
+                    toast.info("Attach the PDF again and press Score.");
+                  }
                 }}
                 onCancel={() => cancel(columnRun.modelId)}
                 onRemove={() => {

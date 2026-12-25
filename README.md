@@ -22,14 +22,22 @@ sidebar, a status bar and a `⌘K` palette.
 - `lib/nav.ts` is the single list of tools. The sidebar, the palette, the
   `⌘1`-`⌘9` shortcuts and the home screen all read it, so a new tool only
   needs an entry there.
-- **No server**: no accounts, no database, no telemetry. The only host the app
-  contacts is your LLM gateway.
 
-## Your key
+## Claude Code subscription
 
-Model calls are billed to your own LLM gateway key. It is stored locally on
-this machine and sent to the gateway and nowhere else. The status bar shows
-what the gateway has charged since the app opened.
+The macOS release starts a local bridge on 127.0.0.1:4141. Install Node.js
+and Claude Code, sign in with `claude auth login`, then select a model under
+**Claude Code · subscription**. These requests use your Claude plan.
+For browser or Tauri development, run `pnpm claude-bridge` separately. The
+bridge accepts the app on ports 3000 and 3001.
+
+When the app runs locally, in the browser or as the desktop app, every tool
+starts on these models. A hosted copy starts on your starred models.
+
+## OpenRouter
+
+Other models require an OpenRouter key in settings. The app stores it locally
+and leaves it out of requests to the Claude bridge.
 
 ## Shortcuts
 

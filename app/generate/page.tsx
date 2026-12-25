@@ -7,14 +7,17 @@ import {
   Columns3,
   Pencil,
   RotateCw,
+  Sliders,
   Sparkles,
   Square,
 } from "lucide-react";
 import { toast } from "sonner";
+import { RunExportMenu } from "@/components/export-menu";
 import { KeyGate } from "@/components/key-gate";
 import { ModelPicker } from "@/components/model-picker";
 import { PromptTextarea } from "@/components/prompt-textarea";
-import { CopyButton } from "@/components/response-column";
+import { CopyButton } from "@/components/copy-button";
+import { RunMetrics } from "@/components/run-metrics";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import {
@@ -26,26 +29,40 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
+import { measureCompletion, type CallMetrics } from "@/lib/call-metrics";
 import { recordEntry } from "@/lib/history";
 import {
   buildGeneratorPrompt,
   extractFencedPrompt,
+  mergeDetails,
 } from "@/lib/meta-prompts/generator";
-import { streamChatCompletion } from "@/lib/openrouter/client";
+import type { ExportableRun } from "@/lib/run-export";
+import { useModelCatalog } from "@/lib/openrouter/models";
 import { PAGE_CONTAINER } from "@/lib/layout";
 import { OpenRouterError } from "@/lib/openrouter/types";
 import { cn } from "@/lib/utils";
 import {
-  DEFAULT_GENERATOR_MODEL,
+  defaultGeneratorModel,
   useAppStore,
   type PromptStyle,
 } from "@/store/app-store";
 
-const FORMAT_CHIPS = ["JSON", "Markdown", "Bullet list", "Code", "Prose"];
-const STYLES: PromptStyle[] = [
-  "system prompt",
-  "user prompt",
-  "agent instructions",
+const STYLES: { value: PromptStyle; label: string; hint: string }[] = [
+  {
+    value: "system prompt",
+    label: "System prompt",
+    hint: "Rules the model follows for the whole chat.",
+  },
+  {
+    value: "user prompt",
+    label: "User prompt",
+    hint: "One complete message you send to the model.",
+  },
+  {
+    value: "agent instructions",
+    label: "Agent instructions",
+    hint: "A guide for an agent that uses tools on its own.",
+  },
 ];
 
 export default function GeneratePage() {
@@ -58,15 +75,15 @@ export default function GeneratePage() {
 
 function Generate() {
   const router = useRouter();
-  const apiKey = useAppStore((s) => s.apiKey);
+  const apiKey = useAppStore((s) => s.apiKey ?? "");
+  const { byId } = useModelCatalog();
   const setComparePreset = useAppStore((s) => s.setComparePreset);
   // Read once at mount: a preset is initial state, not something to sync.
   const [preset] = useState(() => useAppStore.getState().generatePreset);
 
   const [task, setTask] = useState(preset?.task ?? "");
-  const [context, setContext] = useState(preset?.context ?? "");
-  const [outputFormat, setOutputFormat] = useState(preset?.outputFormat ?? "");
-  const [constraints, setConstraints] = useState(preset?.constraints ?? "");
+  // Runs saved before the form had one details box kept these apart.
+  const [details, setDetails] = useState(() => mergeDetails(preset ?? {}));
   const [promptStyle, setPromptStyle] = useState<PromptStyle>(
     preset?.promptStyle ?? "system prompt",
   );
@@ -74,11 +91,22 @@ function Generate() {
     preset?.targetModel ?? null,
   );
   const [generatorModel, setGeneratorModel] = useState<string | null>(
-    preset?.generatorModel ?? DEFAULT_GENERATOR_MODEL,
+    preset?.generatorModel ?? defaultGeneratorModel(),
   );
+
+  // A reopened run that was tuned to a model should show that it was.
+  const [showOptions, setShowOptions] = useState(Boolean(preset?.targetModel));
 
   const [raw, setRaw] = useState(preset?.result ?? "");
   const [edited, setEdited] = useState<string | null>(null);
+  const [calls, setCalls] = useState<CallMetrics[]>(preset?.calls ?? []);
+  /** What the prompt on screen was made from, so export ignores later edits. */
+  const [ran, setRan] = useState<Omit<
+    ExportableRun,
+    "outputs" | "metrics"
+  > | null>(() =>
+    preset?.result && generatorModel ? describeRun(generatorModel) : null,
+  );
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -104,46 +132,65 @@ function Generate() {
 
   const canRun = task.trim() !== "" && generatorModel !== null && !running;
 
+  function describeRun(model: string) {
+    return {
+      tool: "generate" as const,
+      inputs: {
+        task,
+        context: details,
+        promptStyle,
+        targetModel,
+        generatorModel: model,
+      },
+      models: [model],
+    };
+  }
+
   async function generate() {
-    if (!canRun || !apiKey || !generatorModel) return;
+    if (!canRun || !generatorModel) return;
 
     controller.current?.abort();
     const abort = new AbortController();
     controller.current = abort;
 
+    const run = { ...describeRun(generatorModel), createdAt: Date.now() };
+    setRan(run);
     setRunning(true);
     setError(null);
     setEdited(null);
     setRaw("");
+    setCalls([]);
     buffer.current = "";
 
+    const measured: CallMetrics[] = [];
     try {
-      await streamChatCompletion({
-        apiKey,
-        model: generatorModel,
-        signal: abort.signal,
-        messages: [
-          {
-            role: "user",
-            content: buildGeneratorPrompt({
-              task,
-              context,
-              outputFormat,
-              constraints,
-              promptStyle,
-              targetModel,
-            }),
+      await measureCompletion(
+        {
+          apiKey,
+          model: generatorModel,
+          signal: abort.signal,
+          messages: [
+            {
+              role: "user",
+              content: buildGeneratorPrompt({
+                task,
+                details,
+                promptStyle,
+                targetModel,
+              }),
+            },
+          ],
+          onDelta: (text) => {
+            // Coalesce onto frames so long streams stay smooth.
+            buffer.current += text;
+            frame.current ??= requestAnimationFrame(() => {
+              frame.current = null;
+              setRaw(buffer.current);
+            });
           },
-        ],
-        onDelta: (text) => {
-          // Coalesce onto frames so long streams stay smooth.
-          buffer.current += text;
-          frame.current ??= requestAnimationFrame(() => {
-            frame.current = null;
-            setRaw(buffer.current);
-          });
         },
-      });
+        (call) => measured.push(call),
+      );
       if (frame.current !== null) {
         cancelAnimationFrame(frame.current);
         frame.current = null;
@@ -153,26 +200,13 @@ function Generate() {
       const generated = extractFencedPrompt(buffer.current);
       if (generated) {
         const { shouldWarn } = recordEntry({
+          ...run,
           id: crypto.randomUUID(),
-          tool: "generate",
-          createdAt: Date.now(),
-          inputs: {
-            task,
-            context,
-            outputFormat,
-            constraints,
-            promptStyle,
-            targetModel,
-            generatorModel,
-          },
           outputs: { prompt: generated },
-          models: [generatorModel],
-          metrics: {},
+          metrics: { calls: measured },
         });
         if (shouldWarn) {
-          toast.warning(
-            "History was trimmed to fit the local storage limit.",
-          );
+          toast.warning("History was trimmed to fit the local storage limit.");
         }
       }
     } catch (cause) {
@@ -183,6 +217,7 @@ function Generate() {
       if (openRouterError.kind !== "aborted") setError(openRouterError.message);
     } finally {
       setRunning(false);
+      setCalls(measured);
     }
   }
 
@@ -204,115 +239,99 @@ function Generate() {
       className={`grid flex-1 gap-8 py-8 lg:grid-cols-2 lg:gap-12 ${PAGE_CONTAINER}`}
     >
       <div className="space-y-4">
+        <div className="space-y-1">
+          <h1 className="text-lg font-semibold">
+            Get a prompt written for you
+          </h1>
+          <p className="text-muted-foreground text-sm">
+            Say what you need an AI to do. You get back a prompt to use, not the
+            answer itself.
+          </p>
+        </div>
+
         <PromptTextarea
-          label="Task"
+          label="What should the prompt do?"
           value={task}
           onChange={setTask}
           onSubmit={generate}
           required
           rows={4}
-          hint="⌘/Ctrl + Enter to generate"
-          placeholder="What should the finished prompt make the model do?"
+          hint="⌘/Ctrl + Enter"
+          placeholder="e.g. Sort customer emails by urgency"
         />
 
         <PromptTextarea
-          label="Context"
-          value={context}
-          onChange={setContext}
+          label="Details"
+          value={details}
+          onChange={setDetails}
           onSubmit={generate}
-          rows={3}
+          rows={4}
           hint="optional"
-          placeholder="Domain, audience, background the model needs."
+          placeholder="e.g. We sell software to clinics. Answer in JSON, with a short reason. Never invent facts."
         />
 
-        <div className="space-y-1.5">
-          <div className="flex items-baseline justify-between gap-2">
-            <Label htmlFor="output-format">Output format</Label>
-            <span className="text-muted-foreground text-xs">optional</span>
-          </div>
-          <Textarea
-            id="output-format"
-            rows={2}
-            value={outputFormat}
-            onChange={(event) => setOutputFormat(event.target.value)}
-            placeholder="e.g. a JSON object with keys summary and severity"
-            className="resize-y font-mono text-sm"
-          />
-          <div className="flex flex-wrap gap-1.5">
-            {FORMAT_CHIPS.map((chip) => (
-              <Button
-                key={chip}
-                type="button"
-                variant="outline"
-                size="xs"
-                onClick={() =>
-                  setOutputFormat((current) =>
-                    current.trim() === "" ? chip : `${current.trim()}, ${chip}`,
-                  )
-                }
+        <button
+          type="button"
+          onClick={() => setShowOptions((open) => !open)}
+          className="text-muted-foreground hover:text-foreground flex items-center gap-1 text-xs"
+          aria-expanded={showOptions}
+        >
+          <Sliders className="size-3.5 shrink-0" /> Options
+          {!showOptions && (
+            <span className="text-left">
+              ({promptStyle}, written by{" "}
+              {generatorModel?.split("/").pop() ?? "no model yet"})
+            </span>
+          )}
+        </button>
+        {showOptions && (
+          <div className="space-y-4 rounded-xl border p-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="prompt-style">Kind of prompt</Label>
+              <Select
+                value={promptStyle}
+                onValueChange={(value) => setPromptStyle(value as PromptStyle)}
               >
-                {chip}
-              </Button>
-            ))}
+                <SelectTrigger id="prompt-style" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {STYLES.map((style) => (
+                    <SelectItem key={style.value} value={style.value}>
+                      {style.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-muted-foreground text-xs">
+                {STYLES.find((style) => style.value === promptStyle)?.hint}
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label>Written by</Label>
+              <ModelPicker
+                mode="single"
+                value={generatorModel}
+                onChange={setGeneratorModel}
+                placeholder="Pick the model that writes the prompt"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label>Will be used with</Label>
+              <ModelPicker
+                mode="single"
+                value={targetModel}
+                onChange={setTargetModel}
+                placeholder="Any model"
+              />
+              <p className="text-muted-foreground text-xs">
+                Pick one only if you want the prompt tuned to that model.
+              </p>
+            </div>
           </div>
-        </div>
-
-        <PromptTextarea
-          label="Constraints"
-          value={constraints}
-          onChange={setConstraints}
-          onSubmit={generate}
-          rows={2}
-          hint="optional"
-          placeholder="Tone, length, things to avoid."
-        />
-
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="space-y-1.5">
-            <Label htmlFor="prompt-style">Prompt style</Label>
-            <Select
-              value={promptStyle}
-              onValueChange={(value) => setPromptStyle(value as PromptStyle)}
-            >
-              <SelectTrigger id="prompt-style" className="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {STYLES.map((style) => (
-                  <SelectItem key={style} value={style}>
-                    {style}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="space-y-1.5">
-            <Label>Target model</Label>
-            <ModelPicker
-              mode="single"
-              value={targetModel}
-              onChange={setTargetModel}
-              placeholder="Any model (optional)"
-            />
-            <p className="text-muted-foreground text-xs">
-              The model the prompt is written for.
-            </p>
-          </div>
-        </div>
-
-        <div className="space-y-1.5">
-          <Label>Generator model</Label>
-          <ModelPicker
-            mode="single"
-            value={generatorModel}
-            onChange={setGeneratorModel}
-            placeholder="Pick the model that writes the prompt"
-          />
-          <p className="text-muted-foreground text-xs">
-            The model that writes the prompt.
-          </p>
-        </div>
+        )}
 
         <div className="flex flex-wrap gap-2">
           <Button onClick={generate} disabled={!canRun}>
@@ -331,10 +350,21 @@ function Generate() {
 
       <section className="flex min-h-[24rem] flex-col overflow-hidden rounded-xl border lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)]">
         <header className="flex items-center gap-2 border-b px-4 py-2.5">
-          <h2 className="flex-1 text-sm font-medium">Generated prompt</h2>
+          <h2 className="flex-1 text-sm font-medium">Your prompt</h2>
           {prompt && (
             <>
               <CopyButton text={prompt} label="Copy prompt" />
+              {ran && (
+                <RunExportMenu
+                  getRun={() => ({
+                    ...ran,
+                    outputs: { prompt },
+                    metrics: { calls },
+                  })}
+                  disabled={running}
+                  compact
+                />
+              )}
               <Button
                 variant="ghost"
                 size="icon-sm"
@@ -395,17 +425,21 @@ function Generate() {
             </div>
           ) : (
             <p className="text-muted-foreground text-sm">
-              Describe the task on the left. The generated prompt streams in
-              here, structured with role, context, instructions, constraints and
-              output format.
+              Your prompt appears here. Copy it, or test it on several models.
             </p>
           )}
         </div>
 
+        <RunMetrics
+          calls={calls}
+          byId={byId}
+          className="border-t px-4 py-2.5"
+        />
+
         {prompt && !running && (
           <footer className="border-t p-4">
             <Button variant="outline" onClick={sendToComparison}>
-              <Columns3 /> Send to Comparison
+              <Columns3 /> Test in compare models
             </Button>
           </footer>
         )}

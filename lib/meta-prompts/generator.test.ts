@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { buildGeneratorPrompt, extractFencedPrompt } from "./generator";
+import {
+  buildGeneratorPrompt,
+  extractFencedPrompt,
+  mergeDetails,
+} from "./generator";
 
 describe("buildGeneratorPrompt", () => {
   it("names the target model so the output is tuned to it", () => {
@@ -11,25 +15,40 @@ describe("buildGeneratorPrompt", () => {
     expect(prompt).toContain("anthropic/claude-haiku-4.5");
   });
 
-  it("omits optional sections that were left blank", () => {
+  it("omits the details when they were left blank", () => {
     const prompt = buildGeneratorPrompt({
       task: "summarise support tickets",
       promptStyle: "user prompt",
-      context: "   ",
+      details: "   ",
     });
-    expect(prompt).not.toContain("Background and audience");
-    expect(prompt).not.toContain("Constraints (tone");
+    expect(prompt).not.toContain("Details to respect");
   });
 
-  it("includes optional sections that were filled in", () => {
+  it("includes the details that were filled in", () => {
     const prompt = buildGeneratorPrompt({
       task: "summarise support tickets",
       promptStyle: "user prompt",
-      context: "B2B SaaS helpdesk",
-      constraints: "under 200 words",
+      details: "B2B SaaS helpdesk, under 200 words",
     });
-    expect(prompt).toContain("B2B SaaS helpdesk");
-    expect(prompt).toContain("under 200 words");
+    expect(prompt).toContain("B2B SaaS helpdesk, under 200 words");
+  });
+});
+
+describe("mergeDetails", () => {
+  it("keeps every field of a run saved with separate fields", () => {
+    expect(
+      mergeDetails({
+        context: "B2B helpdesk",
+        outputFormat: "JSON",
+        constraints: "be brief",
+      }),
+    ).toBe("B2B helpdesk\n\nOutput format: JSON\n\nConstraints: be brief");
+  });
+
+  it("returns details saved by the current form unchanged", () => {
+    expect(
+      mergeDetails({ context: "B2B, JSON", outputFormat: "", constraints: "" }),
+    ).toBe("B2B, JSON");
   });
 });
 

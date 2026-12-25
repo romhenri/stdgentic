@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { CopyButton } from "@/components/response-column";
+import { CopyButton } from "@/components/copy-button";
 import { PAGE_GUTTER } from "@/lib/layout";
 import {
   SERVICE_OUTPUT_TYPE,

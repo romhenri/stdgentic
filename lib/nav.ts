@@ -8,7 +8,15 @@ export interface NavItem {
 }
 
 export interface NavGroup {
-  title: string;
+  /** Left out for a group that shows no label. */
+  title?: string;
+  /** Draws a line above the group in the sidebar. */
+  divider?: boolean;
+  /**
+   * A page the group's sidebar label opens. Deliberately unlisted: it is not
+   * in the sidebar items, the command palette or the home page.
+   */
+  page?: NavItem;
   items: NavItem[];
 }
 
@@ -102,12 +110,12 @@ export const NAV_GROUPS: NavGroup[] = [
   },
   {
     title: "prompted",
+    page: {
+      href: "/prompted",
+      label: "all services",
+      summary: "Services with the prompt already written.",
+    },
     items: [
-      {
-        href: "/prompted",
-        label: "all services",
-        summary: "Services with the prompt already written.",
-      },
       ...PROMPTED_SERVICES.map((service) => ({
         href: `/prompted/${service.slug}`,
         label: service.title.toLowerCase(),
@@ -116,18 +124,13 @@ export const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    title: "log",
+    divider: true,
     items: [
       {
         href: "/history",
         label: "history",
         summary: "Past runs, ready to reopen.",
       },
-    ],
-  },
-  {
-    title: "ref",
-    items: [
       {
         href: "/types",
         label: "types",
@@ -138,20 +141,29 @@ export const NAV_GROUPS: NavGroup[] = [
         label: "verbosity",
         summary: "The exact instructions each answer style sends.",
       },
+      {
+        href: "/matrix",
+        label: "feat matrix",
+        summary: "Which service has which feature, and what is missing.",
+      },
     ],
   },
 ];
 
 /** The tools Cmd+1..9 jump to: the ones you run, not the reference pages. */
-export const SHORTCUT_ITEMS: NavItem[] = NAV_GROUPS.filter((group) =>
-  ["compare", "write", "evaluate", "agents", "log"].includes(group.title),
+export const SHORTCUT_ITEMS: NavItem[] = NAV_GROUPS.filter(
+  (group) =>
+    group.title &&
+    ["compare", "write", "evaluate", "agents"].includes(group.title),
 )
   .flatMap((group) => group.items)
   .slice(0, 9);
 
 /** The nav entry a pathname belongs to, longest match first. */
 export function activeItem(pathname: string): NavItem | undefined {
-  return NAV_GROUPS.flatMap((group) => group.items)
+  return NAV_GROUPS.flatMap((group) =>
+    group.page ? [group.page, ...group.items] : group.items,
+  )
     .filter(
       (item) => pathname === item.href || pathname.startsWith(`${item.href}/`),
     )

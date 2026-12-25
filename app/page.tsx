@@ -26,10 +26,12 @@ export default function Home() {
 
       <div className="mt-8 space-y-6">
         {NAV_GROUPS.map((group) => (
-          <section key={group.title}>
-            <h2 className="text-muted-foreground/70 text-[11px] tracking-widest uppercase">
-              {group.title}
-            </h2>
+          <section key={group.items[0].href}>
+            {group.title && (
+              <h2 className="text-muted-foreground/70 text-[11px] tracking-widest uppercase">
+                {group.title}
+              </h2>
+            )}
             <ul className="mt-1.5">
               {group.items.map((item) => (
                 <li key={item.href}>
@@ -77,9 +79,8 @@ export default function Home() {
               <span className="text-red-500">●</span> no openrouter key
             </h2>
             <p className="text-muted-foreground mt-1.5 mb-4 text-[13px]">
-              Your key is kept in this app&apos;s local storage and is sent to
-              openrouter.ai and nowhere else. Every model call is billed to
-              your own OpenRouter account.
+              Choose a Claude Code subscription model to use your local Claude
+              login. Only OpenRouter models need a key.
             </p>
             <KeyForm />
           </>

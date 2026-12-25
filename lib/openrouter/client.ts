@@ -186,10 +186,30 @@ export async function streamChatCompletion({
   onDelta,
   onUsage,
 }: StreamChatOptions): Promise<void> {
+  if (!apiKey && !isBridgeModel(model)) {
+    throw new OpenRouterError(
+      "unauthorized",
+      "Choose a Claude Code subscription model or add an OpenRouter key in settings.",
+    );
+  }
+  const bridge = isBridgeModel(model);
+  // The bridge only passes text on, so a file would be dropped unnoticed.
+  if (
+    bridge &&
+    messages.some(
+      ({ content }) =>
+        typeof content !== "string" &&
+        content.some((part) => part.type === "file"),
+    )
+  ) {
+    throw new OpenRouterError(
+      "unknown",
+      "Claude Code models cannot read PDFs here. Paste the text instead, or pick an OpenRouter model.",
+    );
+  }
   let response: Response;
   try {
     // The OpenRouter key never goes to the bridge, which has no use for it.
-    const bridge = isBridgeModel(model);
     response = await fetch(
       `${bridge ? BRIDGE_BASE : OPENROUTER_BASE}/chat/completions`,
       {
@@ -208,7 +228,14 @@ export async function streamChatCompletion({
       },
     );
   } catch (error) {
-    throw toNetworkError(error);
+    const failure = toNetworkError(error);
+    if (bridge && failure.kind === "network") {
+      throw new OpenRouterError(
+        "network",
+        "Could not reach the Claude Code bridge. In the browser, run `pnpm claude-bridge` and open the app on port 3000 or 3001. In the desktop app, check that Node.js is installed and reopen it.",
+      );
+    }
+    throw failure;
   }
 
   if (!response.ok) throw await toError(response);

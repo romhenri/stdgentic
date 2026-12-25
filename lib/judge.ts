@@ -3,6 +3,7 @@
  * judge model says it meets the requirement, or the rounds run out. Each
  * rewrite sees its last attempt and the judge's feedback on it.
  */
+import type { CallMetrics } from "./call-metrics";
 import type { ChatMessage } from "./openrouter/types";
 
 export interface Judgment {
@@ -15,6 +16,8 @@ export interface Judgment {
 export interface Attempt {
   text: string;
   judgment: Judgment | null;
+  /** What writing it, and then judging it, took. */
+  calls?: CallMetrics[];
 }
 
 export function buildChallengerMessages(
