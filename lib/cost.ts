@@ -16,7 +16,7 @@ export function pricePerMillion(price: string | undefined): number | null {
 /**
  * Estimated USD for one completion. Null whenever we cannot be honest about
  * the number: unknown model, no reported usage, variable pricing, or a
- * Claude Code model, which is covered by the subscription.
+ * Claude Code or Codex model, which is covered by the subscription.
  */
 export function estimateCost(
   model: OpenRouterModel | undefined,
@@ -36,7 +36,7 @@ export function estimateCost(
  * True only when the catalog promises both sides cost nothing. Variable
  * pricing ("-1") and a missing price are not promises of free, so they are
  * excluded: a "free only" filter must never surface a model that bills.
- * Claude Code models list a zero price but draw on the subscription.
+ * Claude Code and Codex models list a zero price but draw on a subscription.
  */
 export function isFreeModel(model: OpenRouterModel): boolean {
   return (

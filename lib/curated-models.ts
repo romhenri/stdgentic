@@ -1,54 +1,46 @@
 import type { OpenRouterModel } from "./openrouter/types";
 
-interface CuratedEntry {
-  label: string;
-  /** In preference order; a string is an exact id, a RegExp matches an id. */
-  candidates: (string | RegExp)[];
-}
-
-/**
- * Hand-picked favourites. Ids drift as providers ship new versions, so each
- * entry lists fallbacks and is resolved against the live catalog instead of
- * being hard-wired. Edit this list to change the picks.
- */
-export const CURATED: readonly CuratedEntry[] = [
+/** Each row offers one comparison point. Prefer the first available route. */
+export const CURATED = [
   {
-    label: "Nemotron 3 Super (free)",
-    candidates: [/nemotron-3-super.*:free$/],
-  },
-  {
-    label: "DeepSeek, best value",
+    label: "Long context · coding and document analysis",
     candidates: [
-      "deepseek/deepseek-v3.2",
-      "deepseek/deepseek-chat-v3.1",
-      "deepseek/deepseek-chat",
+      "deepseek/deepseek-v4.1-flash-1214",
+      "deepseek/deepseek-v4-flash-0731",
     ],
   },
   {
-    label: "Gemini, best value",
-    candidates: ["google/gemini-2.5-flash", "google/gemini-2.5-flash-lite"],
+    label: "30B mixture of experts · 3B active",
+    candidates: ["nvidia/nemotron-3.5-lightning"],
   },
   {
-    label: "GPT (free)",
-    candidates: ["openai/gpt-oss-120b:free", "openai/gpt-oss-20b:free"],
+    label: "Mixture of experts · 3.6B active · reasoning",
+    candidates: ["openai/gpt-oss-20b", "openai/gpt-oss-20b:free"],
+  },
+  {
+    label: "Claude · 1M context",
+    candidates: ["anthropic/claude-haiku-5.5"],
+  },
+  {
+    label: "Low-cost GPT · classification and summaries",
+    candidates: ["openai/gpt-5-nano"],
+  },
+  {
+    label: "31B dense · multimodal",
+    candidates: ["google/gemma-4-31b-it"],
+  },
+  {
+    label: "9B hybrid · Gated DeltaNet and attention",
+    candidates: ["qwen/qwen3.5-9b"],
   },
 ];
 
-/** The catalog ids the curated entries currently resolve to. */
-export function resolveCuratedIds(models: OpenRouterModel[]): string[] {
-  const ids = models.map((m) => m.id);
-  const resolved: string[] = [];
-  for (const entry of CURATED) {
-    for (const candidate of entry.candidates) {
-      const hit =
-        typeof candidate === "string"
-          ? ids.find((id) => id === candidate)
-          : ids.find((id) => candidate.test(id));
-      if (hit) {
-        resolved.push(hit);
-        break;
-      }
-    }
+export function resolveCuratedModels(models: readonly OpenRouterModel[]) {
+  const available = new Set(models.map((model) => model.id));
+  const picks = new Map<string, string>();
+  for (const { candidates, label } of CURATED) {
+    const id = candidates.find((candidate) => available.has(candidate));
+    if (id) picks.set(id, label);
   }
-  return resolved;
+  return picks;
 }

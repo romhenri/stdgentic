@@ -35,8 +35,8 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { isFreeModel, pricePerMillion } from "@/lib/cost";
-import { resolveCuratedIds } from "@/lib/curated-models";
-import { isBridgeModel } from "@/lib/openrouter/client";
+import { resolveCuratedModels } from "@/lib/curated-models";
+import { isBridgeModel, subscriptionOf } from "@/lib/openrouter/client";
 import { providerOf, useModelCatalog } from "@/lib/openrouter/models";
 import type { OpenRouterModel } from "@/lib/openrouter/types";
 import { cn } from "@/lib/utils";
@@ -75,12 +75,13 @@ function formatContext(model: OpenRouterModel): string {
 }
 
 function formatPrice(model: OpenRouterModel): string {
-  if (isBridgeModel(model.id)) return "Claude Code subscription, no token cost";
+  const subscription = subscriptionOf(model.id);
+  if (subscription) return `${subscription} subscription, no token cost`;
   const prompt = pricePerMillion(model.pricing?.prompt);
   const completion = pricePerMillion(model.pricing?.completion);
   if (prompt === null || completion === null) return "price varies";
   if (prompt === 0 && completion === 0) return "free";
-  return `$${prompt.toFixed(2)} in / $${completion.toFixed(2)} out per 1M`;
+  return `$${Number(prompt.toFixed(4))} in / $${Number(completion.toFixed(4))} out per 1M`;
 }
 
 /** Renders a picked id even when the catalog no longer carries that model. */
@@ -124,10 +125,7 @@ export function ModelPicker(props: ModelPickerProps) {
     [models],
   );
 
-  const curatedIds = useMemo(
-    () => new Set(resolveCuratedIds(models)),
-    [models],
-  );
+  const curatedModels = useMemo(() => resolveCuratedModels(models), [models]);
 
   const { groups, matchCount } = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -136,7 +134,7 @@ export function ModelPicker(props: ModelPickerProps) {
         return false;
       }
       if (freeOnly && !isFreeModel(model)) return false;
-      if (curatedOnly && !curatedIds.has(model.id)) return false;
+      if (curatedOnly && !curatedModels.has(model.id)) return false;
       if (!needle) return true;
       return (
         model.id.toLowerCase().includes(needle) ||
@@ -144,19 +142,26 @@ export function ModelPicker(props: ModelPickerProps) {
       );
     });
 
-    // Favorites pinned to the top, then alphabetical by display name.
+    // Subscription models first, so the cap below never cuts them, then
+    // favorites, then alphabetical by display name.
     const starred = new Set(favorites);
     const sorted = matches.sort((a, b) => {
+      const byPlan = Number(isBridgeModel(b.id)) - Number(isBridgeModel(a.id));
+      if (byPlan !== 0) return byPlan;
       const byStar = Number(starred.has(b.id)) - Number(starred.has(a.id));
       return byStar !== 0 ? byStar : a.name.localeCompare(b.name);
     });
     const shown = sorted.slice(0, MAX_VISIBLE);
     return {
-      // The local subscription models lead the list, in their own group.
+      // The local subscription models lead the list, one group per plan.
       groups: [
         {
           heading: "Claude Code · subscription",
-          models: shown.filter((m) => isBridgeModel(m.id)),
+          models: shown.filter((m) => subscriptionOf(m.id) === "Claude Code"),
+        },
+        {
+          heading: "Codex · subscription",
+          models: shown.filter((m) => subscriptionOf(m.id) === "Codex"),
         },
         {
           heading: undefined,
@@ -165,7 +170,15 @@ export function ModelPicker(props: ModelPickerProps) {
       ].filter((group) => group.models.length > 0),
       matchCount: sorted.length,
     };
-  }, [models, query, provider, freeOnly, curatedOnly, curatedIds, favorites]);
+  }, [
+    models,
+    query,
+    provider,
+    freeOnly,
+    curatedOnly,
+    curatedModels,
+    favorites,
+  ]);
 
   function isSelected(modelId: string) {
     return props.mode === "single"
@@ -240,7 +253,7 @@ export function ModelPicker(props: ModelPickerProps) {
               size="sm"
               onClick={() => setCuratedOnly((on) => !on)}
               aria-pressed={curatedOnly}
-              title="Show only the hand-picked favourites"
+              title="Compare low-cost OpenRouter models across architectures"
               className="shrink-0"
             >
               <Gem className={cn(curatedOnly && "text-orange-400")} />
@@ -335,7 +348,9 @@ export function ModelPicker(props: ModelPickerProps) {
                                 {model.name}
                               </span>
                               <span className="text-muted-foreground block truncate font-mono text-xs">
-                                {model.id}
+                                {curatedOnly
+                                  ? curatedModels.get(model.id)
+                                  : model.id}
                               </span>
                               <span className="text-muted-foreground block truncate text-xs">
                                 {formatContext(model)} · {formatPrice(model)}

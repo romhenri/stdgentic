@@ -18,6 +18,21 @@ function entry(id: string, name: string, context: number): OpenRouterModel {
  */
 export const FALLBACK_MODELS: readonly OpenRouterModel[] = [
   entry(
+    "deepseek/deepseek-v4.1-flash-1214",
+    "DeepSeek: DeepSeek V4.1 Flash 1214",
+    1048576,
+  ),
+  entry("anthropic/claude-haiku-5.5", "Anthropic: Claude Haiku 5.5", 1_000_000),
+  entry("openai/gpt-5-nano", "OpenAI: GPT-5 Nano", 400_000),
+  entry(
+    "nvidia/nemotron-3.5-lightning",
+    "NVIDIA: Nemotron 3.5 Lightning",
+    262144,
+  ),
+  entry("google/gemma-4-31b-it", "Google: Gemma 4 31B", 262144),
+  entry("qwen/qwen3.5-9b", "Qwen: Qwen3.5-9B", 262144),
+  entry("openai/gpt-oss-20b", "OpenAI: gpt-oss-20b", 131072),
+  entry(
     "anthropic/claude-sonnet-4.5",
     "Anthropic: Claude Sonnet 4.5",
     1_000_000,

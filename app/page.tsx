@@ -79,8 +79,8 @@ export default function Home() {
               <span className="text-red-500">●</span> no openrouter key
             </h2>
             <p className="text-muted-foreground mt-1.5 mb-4 text-[13px]">
-              Choose a Claude Code subscription model to use your local Claude
-              login. Only OpenRouter models need a key.
+              Choose a Claude Code or Codex subscription model to use your local
+              Claude or ChatGPT login. Only OpenRouter models need a key.
             </p>
             <KeyForm />
           </>

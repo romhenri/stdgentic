@@ -13,14 +13,23 @@ export const OPENROUTER_BASE = "https://openrouter.ai/api/v1";
 
 /**
  * The local bridge (`pnpm claude-bridge`) that answers `claude-code/*` models
- * with the Claude Code CLI. It speaks OpenRouter's wire format. The port and
- * the `claude-code/` prefix must match scripts/claude-bridge.mjs.
+ * with the Claude Code CLI and `codex/*` models with the Codex CLI. It speaks
+ * OpenRouter's wire format. The port and the prefixes must match
+ * scripts/claude-bridge.mjs.
  */
 export const BRIDGE_BASE = "http://127.0.0.1:4141";
 
-/** Claude Code models run on the user's subscription, not per-token billing. */
+/** The subscription a model runs on, or null when it bills per token. */
+export function subscriptionOf(
+  modelId: string,
+): "Claude Code" | "Codex" | null {
+  if (modelId.startsWith("claude-code/")) return "Claude Code";
+  if (modelId.startsWith("codex/")) return "Codex";
+  return null;
+}
+
 export const isBridgeModel = (modelId: string) =>
-  modelId.startsWith("claude-code/");
+  subscriptionOf(modelId) !== null;
 
 let costListener: ((usd: number) => void) | null = null;
 
@@ -189,7 +198,7 @@ export async function streamChatCompletion({
   if (!apiKey && !isBridgeModel(model)) {
     throw new OpenRouterError(
       "unauthorized",
-      "Choose a Claude Code subscription model or add an OpenRouter key in settings.",
+      "Choose a Claude Code or Codex subscription model or add an OpenRouter key in settings.",
     );
   }
   const bridge = isBridgeModel(model);
@@ -204,7 +213,7 @@ export async function streamChatCompletion({
   ) {
     throw new OpenRouterError(
       "unknown",
-      "Claude Code models cannot read PDFs here. Paste the text instead, or pick an OpenRouter model.",
+      `${subscriptionOf(model)} models cannot read PDFs here. Paste the text instead, or pick an OpenRouter model.`,
     );
   }
   let response: Response;
@@ -232,7 +241,7 @@ export async function streamChatCompletion({
     if (bridge && failure.kind === "network") {
       throw new OpenRouterError(
         "network",
-        "Could not reach the Claude Code bridge. In the browser, run `pnpm claude-bridge` and open the app on port 3000 or 3001. In the desktop app, check that Node.js is installed and reopen it.",
+        "Could not reach the local bridge. In the browser, run `pnpm claude-bridge` and open the app on port 3000 or 3001. In the desktop app, check that Node.js is installed and reopen it.",
       );
     }
     throw failure;

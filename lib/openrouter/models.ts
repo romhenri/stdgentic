@@ -27,7 +27,7 @@ function isFresh(cache: CachedCatalog | null): cache is CachedCatalog {
 }
 
 /**
- * The catalog: live Claude Code bridge models first, then OpenRouter's from
+ * The catalog: live Claude Code and Codex bridge models first, then OpenRouter's from
  * memory, localStorage (24h TTL), or the network. Never read at build time:
  * prices and model ids go stale in a bundle.
  */

@@ -44,29 +44,32 @@ describe("onCharged", () => {
   });
 });
 
-describe("Claude Code bridge", () => {
-  it("sends claude-code models to the local bridge without the OpenRouter key", async () => {
-    const fetchMock = vi.fn<typeof fetch>(async () =>
-      sseResponse([
-        JSON.stringify({ choices: [{ delta: { content: "ok" } }] }),
-        "[DONE]",
-      ]),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-    let text = "";
+describe("Local bridge", () => {
+  it.each(["claude-code/sonnet", "codex/test"])(
+    "sends %s to the local bridge without the OpenRouter key",
+    async (model) => {
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        sseResponse([
+          JSON.stringify({ choices: [{ delta: { content: "ok" } }] }),
+          "[DONE]",
+        ]),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      let text = "";
 
-    await streamChatCompletion({
-      apiKey: "sk-or-secret",
-      model: "claude-code/sonnet",
-      messages: [{ role: "user", content: "hi" }],
-      onDelta: (delta) => (text += delta),
-    });
+      await streamChatCompletion({
+        apiKey: "sk-or-secret",
+        model,
+        messages: [{ role: "user", content: "hi" }],
+        onDelta: (delta) => (text += delta),
+      });
 
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe(`${BRIDGE_BASE}/chat/completions`);
-    expect(JSON.stringify(init?.headers)).not.toContain("sk-or-secret");
-    expect(text).toBe("ok");
-  });
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe(`${BRIDGE_BASE}/chat/completions`);
+      expect(JSON.stringify(init?.headers)).not.toContain("sk-or-secret");
+      expect(text).toBe("ok");
+    },
+  );
 
   it("lists the bridge's models", async () => {
     const model = {
@@ -93,7 +96,7 @@ describe("Claude Code bridge", () => {
   });
 });
 
-it("allows only Claude Code completions without an OpenRouter key", async () => {
+it("allows only subscription completions without an OpenRouter key", async () => {
   const request = vi.fn(async () => sseResponse(["[DONE]"]));
   vi.stubGlobal("fetch", request);
   const options = {
@@ -102,10 +105,11 @@ it("allows only Claude Code completions without an OpenRouter key", async () => 
     onDelta: vi.fn(),
   };
   await streamChatCompletion({ ...options, model: "claude-code/haiku" });
+  await streamChatCompletion({ ...options, model: "codex/gpt" });
   await expect(
     streamChatCompletion({ ...options, model: "anthropic/claude" }),
   ).rejects.toMatchObject({ kind: "unauthorized" });
-  expect(request).toHaveBeenCalledTimes(1);
+  expect(request).toHaveBeenCalledTimes(2);
   expect(request).toHaveBeenCalledWith(
     `${BRIDGE_BASE}/chat/completions`,
     expect.anything(),

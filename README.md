@@ -23,21 +23,29 @@ sidebar, a status bar and a `⌘K` palette.
   `⌘1`-`⌘9` shortcuts and the home screen all read it, so a new tool only
   needs an entry there.
 
-## Claude Code subscription
+## Claude Code and Codex subscriptions
 
 The macOS release starts a local bridge on 127.0.0.1:4141. Install Node.js
-and Claude Code, sign in with `claude auth login`, then select a model under
+and the CLI for your chosen subscription. For Claude Code, sign in with `claude auth login`, then select a model under
 **Claude Code · subscription**. These requests use your Claude plan.
+
+For OpenAI models on a ChatGPT plan, install the Codex CLI and sign in with
+`codex login`. API key logins are rejected. The models it offers appear under **Codex · subscription**.
+They run without any Codex tools, so a prompt cannot read or change files or
+run commands. They use each model's default reasoning effort and standard speed.
+
+Both ignore temperature and max tokens, and neither reads PDFs here.
+
 For browser or Tauri development, run `pnpm claude-bridge` separately. The
 bridge accepts the app on ports 3000 and 3001.
 
 When the app runs locally, in the browser or as the desktop app, every tool
-starts on these models. A hosted copy starts on your starred models.
+defaults to Claude Code. Select Codex in the model picker to switch. A hosted copy starts on your starred models.
 
 ## OpenRouter
 
 Other models require an OpenRouter key in settings. The app stores it locally
-and leaves it out of requests to the Claude bridge.
+and leaves it out of requests to the local bridge.
 
 ## Shortcuts
 

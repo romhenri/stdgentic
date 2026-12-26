@@ -22,7 +22,7 @@ import {
   savedVerbosity,
   str,
 } from "@/lib/saved-runs";
-import { isBridgeModel } from "@/lib/openrouter/client";
+import { subscriptionOf } from "@/lib/openrouter/client";
 import { useModelCatalog } from "@/lib/openrouter/models";
 import type { ChatMessage } from "@/lib/openrouter/types";
 import {
@@ -170,10 +170,10 @@ function Temperature() {
           </div>
         </div>
 
-        {model && isBridgeModel(model) && (
+        {model && subscriptionOf(model) && (
           <p className="text-xs text-amber-400">
-            Claude Code models ignore temperature, so every result runs at the
-            same setting. Pick an OpenRouter model for a real sweep.
+            {subscriptionOf(model)} models ignore temperature, so every result
+            runs at the same setting. Pick an OpenRouter model for a real sweep.
           </p>
         )}
 
