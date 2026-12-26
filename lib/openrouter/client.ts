@@ -1,3 +1,4 @@
+import { streamOllama } from "../ollama";
 import { parseSseBuffer } from "./sse";
 import {
   OpenRouterError,
@@ -28,8 +29,10 @@ export function subscriptionOf(
   return null;
 }
 
+export const isOllamaModel = (id: string) => id.startsWith("ollama/");
+
 export const isBridgeModel = (modelId: string) =>
-  subscriptionOf(modelId) !== null;
+  isOllamaModel(modelId) || subscriptionOf(modelId) !== null;
 
 let costListener: ((usd: number) => void) | null = null;
 
@@ -198,7 +201,7 @@ export async function streamChatCompletion({
   if (!apiKey && !isBridgeModel(model)) {
     throw new OpenRouterError(
       "unauthorized",
-      "Choose a Claude Code or Codex subscription model or add an OpenRouter key in settings.",
+      "Choose Ollama, Claude Code or Codex or add an OpenRouter key in settings.",
     );
   }
   const bridge = isBridgeModel(model);
@@ -213,9 +216,19 @@ export async function streamChatCompletion({
   ) {
     throw new OpenRouterError(
       "unknown",
-      `${subscriptionOf(model)} models cannot read PDFs here. Paste the text instead, or pick an OpenRouter model.`,
+      `${subscriptionOf(model) ?? "Ollama"} models cannot read PDFs here. Paste the text instead, or pick an OpenRouter model.`,
     );
   }
+  if (isOllamaModel(model))
+    return streamOllama({
+      model,
+      messages,
+      temperature,
+      maxTokens,
+      signal,
+      onDelta,
+      onUsage,
+    });
   let response: Response;
   try {
     // The OpenRouter key never goes to the bridge, which has no use for it.
