@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { STORAGE_KEYS, readJson, writeJson } from "../storage";
+import { ollamaModels } from "../ollama";
+import { isLocalApp } from "../default-models";
 import { fetchBridgeModels, fetchModels } from "./client";
 import { FALLBACK_MODELS } from "./fallback-models";
 import type { OpenRouterModel } from "./types";
@@ -26,6 +28,17 @@ function isFresh(cache: CachedCatalog | null): cache is CachedCatalog {
   );
 }
 
+async function localModels() {
+  const [ollama, subscriptions] = await Promise.all([
+    isLocalApp() ? ollamaModels().catch(() => []) : [],
+    fetchBridgeModels(),
+  ]);
+  return [
+    ...ollama,
+    ...subscriptions.filter((m) => !m.id.startsWith("ollama/")),
+  ];
+}
+
 /**
  * The catalog: live Claude Code and Codex bridge models first, then OpenRouter's from
  * memory, localStorage (24h TTL), or the network. Never read at build time:
@@ -34,7 +47,7 @@ function isFresh(cache: CachedCatalog | null): cache is CachedCatalog {
 export async function loadModels(force = false): Promise<OpenRouterModel[]> {
   // The bridge list is never cached: it comes and goes with `pnpm claude-bridge`.
   const [bridge, catalog] = await Promise.all([
-    fetchBridgeModels(),
+    localModels(),
     loadOpenRouterModels(force),
   ]);
   return [...bridge, ...catalog];
@@ -115,7 +128,7 @@ export function useModelCatalog(): ModelCatalog {
       })
       .catch(async (cause: unknown) => {
         // The bridge list does not depend on OpenRouter, so keep it.
-        const bridge = await fetchBridgeModels();
+        const bridge = await localModels();
         if (!live) return;
         const reason =
           cause instanceof Error

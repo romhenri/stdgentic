@@ -79,8 +79,8 @@ export default function Home() {
               <span className="text-red-500">●</span> no openrouter key
             </h2>
             <p className="text-muted-foreground mt-1.5 mb-4 text-[13px]">
-              Choose a Claude Code or Codex subscription model to use your local
-              Claude or ChatGPT login. Only OpenRouter models need a key.
+              Run an installed Ollama model locally or use your Claude Code or
+              Codex subscription. Only OpenRouter models need a key.
             </p>
             <KeyForm />
           </>

@@ -36,7 +36,11 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { isFreeModel, pricePerMillion } from "@/lib/cost";
 import { resolveCuratedModels } from "@/lib/curated-models";
-import { isBridgeModel, subscriptionOf } from "@/lib/openrouter/client";
+import {
+  isBridgeModel,
+  isOllamaModel,
+  subscriptionOf,
+} from "@/lib/openrouter/client";
 import { providerOf, useModelCatalog } from "@/lib/openrouter/models";
 import type { OpenRouterModel } from "@/lib/openrouter/types";
 import { cn } from "@/lib/utils";
@@ -75,6 +79,7 @@ function formatContext(model: OpenRouterModel): string {
 }
 
 function formatPrice(model: OpenRouterModel): string {
+  if (isOllamaModel(model.id)) return "Local inference · no token charges";
   const subscription = subscriptionOf(model.id);
   if (subscription) return `${subscription} subscription, no token cost`;
   const prompt = pricePerMillion(model.pricing?.prompt);
@@ -142,7 +147,7 @@ export function ModelPicker(props: ModelPickerProps) {
       );
     });
 
-    // Subscription models first, so the cap below never cuts them, then
+    // Local models first, so the cap below never cuts them, then
     // favorites, then alphabetical by display name.
     const starred = new Set(favorites);
     const sorted = matches.sort((a, b) => {
@@ -153,8 +158,12 @@ export function ModelPicker(props: ModelPickerProps) {
     });
     const shown = sorted.slice(0, MAX_VISIBLE);
     return {
-      // The local subscription models lead the list, one group per plan.
+      // Group the local providers separately.
       groups: [
+        {
+          heading: "Ollama · local",
+          models: shown.filter((m) => isOllamaModel(m.id)),
+        },
         {
           heading: "Claude Code · subscription",
           models: shown.filter((m) => subscriptionOf(m.id) === "Claude Code"),
@@ -164,7 +173,7 @@ export function ModelPicker(props: ModelPickerProps) {
           models: shown.filter((m) => subscriptionOf(m.id) === "Codex"),
         },
         {
-          heading: undefined,
+          heading: "Others",
           models: shown.filter((m) => !isBridgeModel(m.id)),
         },
       ].filter((group) => group.models.length > 0),
@@ -323,7 +332,7 @@ export function ModelPicker(props: ModelPickerProps) {
                   </CommandEmpty>
                   {groups.map((group) => (
                     <CommandGroup
-                      key={group.heading ?? "openrouter"}
+                      key={group.heading}
                       heading={group.heading}
                     >
                       {group.models.map((model) => {

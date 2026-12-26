@@ -23,6 +23,15 @@ sidebar, a status bar and a `⌘K` palette.
   `⌘1`-`⌘9` shortcuts and the home screen all read it, so a new tool only
   needs an entry there.
 
+## Local Ollama models
+
+Start Ollama on 127.0.0.1 port 11434 and check installed models with
+`ollama list`. Refresh the picker and select **Ollama · local**. The app connects
+directly to Ollama. No bridge, OpenRouter key or subscription is required.
+
+Ollama runs text conversations locally with streaming, temperature and token
+limits. Thinking is disabled. Cloud models and PDF attachments are excluded.
+
 ## Claude Code and Codex subscriptions
 
 The macOS release starts a local bridge on 127.0.0.1:4141. Install Node.js
