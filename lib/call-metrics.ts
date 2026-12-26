@@ -6,6 +6,7 @@
 import { estimateCost, formatUsd } from "./cost";
 import {
   isBridgeModel,
+  isOllamaModel,
   streamChatCompletion,
   type StreamChatOptions,
 } from "./openrouter/client";
@@ -83,7 +84,11 @@ export function tokensLabel(calls: CallMetrics[]): string {
  */
 export function costLabel(calls: CallMetrics[], byId: Catalog): string {
   const billed = calls.filter((call) => !isBridgeModel(call.modelId));
-  if (calls.length > 0 && billed.length === 0) return "subscription";
+  if (calls.length > 0 && billed.length === 0) {
+    const local = calls.filter((call) => isOllamaModel(call.modelId)).length;
+    if (local === calls.length) return "local";
+    return local ? "local + subscription" : "subscription";
+  }
   const costs = billed.flatMap(
     (call) =>
       estimateCost(byId.get(call.modelId), call.usage ?? undefined) ?? [],

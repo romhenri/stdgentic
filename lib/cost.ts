@@ -1,4 +1,4 @@
-import { isBridgeModel } from "./openrouter/client";
+import { subscriptionOf } from "./openrouter/client";
 import type { OpenRouterModel, TokenUsage } from "./openrouter/types";
 
 /**
@@ -22,7 +22,7 @@ export function estimateCost(
   model: OpenRouterModel | undefined,
   usage: TokenUsage | undefined,
 ): number | null {
-  if (!model || !usage || isBridgeModel(model.id)) return null;
+  if (!model || !usage || subscriptionOf(model.id)) return null;
   const prompt = pricePerMillion(model.pricing?.prompt);
   const completion = pricePerMillion(model.pricing?.completion);
   if (prompt === null || completion === null) return null;
@@ -40,7 +40,7 @@ export function estimateCost(
  */
 export function isFreeModel(model: OpenRouterModel): boolean {
   return (
-    !isBridgeModel(model.id) &&
+    !subscriptionOf(model.id) &&
     pricePerMillion(model.pricing?.prompt) === 0 &&
     pricePerMillion(model.pricing?.completion) === 0
   );

@@ -41,6 +41,10 @@ describe("totals", () => {
     expect(costLabel([call({ modelId: "x/unknown" })], byId)).toBe("n/a");
     expect(costLabel([], byId)).toBe("n/a");
     const bridge = call({ modelId: "claude-code/sonnet" });
+    const local = call({ modelId: "ollama/test" });
+    expect(costLabel([local], byId)).toBe("local");
+    expect(costLabel([local, bridge], byId)).toBe("local + subscription");
+    expect(costLabel([local, call()], byId)).toBe("$0.002");
     expect(costLabel([bridge], byId)).toBe("subscription");
     expect(costLabel([bridge, call()], byId)).toBe("$0.002");
   });

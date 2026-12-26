@@ -26,7 +26,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { estimateCost, formatUsd } from "@/lib/cost";
-import { isBridgeModel } from "@/lib/openrouter/client";
+import { isOllamaModel, subscriptionOf } from "@/lib/openrouter/client";
 import type { OpenRouterModel } from "@/lib/openrouter/types";
 import type { ColumnRun, RunStatus } from "@/lib/use-model-runs";
 import { cn } from "@/lib/utils";
@@ -86,7 +86,11 @@ function Metrics({
       <div>
         <dt className="uppercase tracking-wide opacity-70">Est. cost</dt>
         <dd className="text-foreground font-mono">
-          {model && isBridgeModel(model.id) ? "subscription" : formatUsd(cost)}
+          {model && isOllamaModel(model.id)
+            ? "local"
+            : model && subscriptionOf(model.id)
+              ? "subscription"
+              : formatUsd(cost)}
         </dd>
       </div>
     </dl>
